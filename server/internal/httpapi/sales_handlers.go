@@ -1,0 +1,1046 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
+
+	"github.com/sewio/sewio/internal/audit"
+	"github.com/sewio/sewio/internal/database"
+	"github.com/sewio/sewio/internal/identity"
+	"github.com/sewio/sewio/internal/numbering"
+)
+
+type orderLine struct {
+	ID                string `json:"id"`
+	Description       string `json:"description"`
+	Quantity          string `json:"quantity"`
+	Unit              string `json:"unit"`
+	UnitRate          string `json:"unit_rate"`
+	TaxRate           string `json:"tax_rate"`
+	LineSubtotal      string `json:"line_subtotal"`
+	TaxAmount         string `json:"tax_amount"`
+	LineTotal         string `json:"line_total"`
+	DeliveredQuantity string `json:"delivered_quantity"`
+}
+
+type salesOrder struct {
+	ID                    string          `json:"id"`
+	OrderNumber           string          `json:"order_number"`
+	CustomerID            string          `json:"customer_id"`
+	CustomerName          string          `json:"customer_name"`
+	ReceivedDate          string          `json:"received_date"`
+	PromisedDeliveryDate  string          `json:"promised_delivery_date"`
+	Status                string          `json:"status"`
+	Priority              string          `json:"priority"`
+	Currency              string          `json:"currency"`
+	Subtotal              string          `json:"subtotal"`
+	TaxTotal              string          `json:"tax_total"`
+	GrandTotal            string          `json:"grand_total"`
+	GSM                   *string         `json:"gsm,omitempty"`
+	LoopLength            *string         `json:"loop_length,omitempty"`
+	Texture               *string         `json:"texture,omitempty"`
+	MillName              *string         `json:"mill_name,omitempty"`
+	YarnThicknessCounts   *string         `json:"yarn_thickness_counts,omitempty"`
+	YarnBagCount          *int            `json:"yarn_bag_count,omitempty"`
+	ErrorRate             *string         `json:"error_rate,omitempty"`
+	RollWeight            *string         `json:"roll_weight,omitempty"`
+	Notes                 *string         `json:"notes,omitempty"`
+	Specification         json.RawMessage `json:"specification"`
+	SpecificationSnapshot json.RawMessage `json:"specification_snapshot"`
+	Revision              int             `json:"revision"`
+	Version               int             `json:"version"`
+	CreatedAt             time.Time       `json:"created_at"`
+	UpdatedAt             time.Time       `json:"updated_at"`
+	Lines                 []orderLine     `json:"lines,omitempty"`
+}
+
+const orderSelect = `
+	SELECT o.id, o.order_number, o.customer_id, c.name,
+	       o.received_date::text, o.promised_delivery_date::text,
+	       o.status, o.priority, o.currency,
+	       o.subtotal::text, o.tax_total::text, o.grand_total::text,
+	       o.gsm::text, o.loop_length, o.texture, o.mill_name, o.yarn_thickness_counts,
+	       o.yarn_bag_count, o.error_rate::text, o.roll_weight::text,
+	       o.notes, o.specification, o.specification_snapshot, o.revision, o.version, o.created_at, o.updated_at
+	FROM sales_orders o
+	JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id`
+
+func scanOrder(row rowScanner) (salesOrder, error) {
+	var o salesOrder
+	err := row.Scan(&o.ID, &o.OrderNumber, &o.CustomerID, &o.CustomerName,
+		&o.ReceivedDate, &o.PromisedDeliveryDate, &o.Status, &o.Priority, &o.Currency,
+		&o.Subtotal, &o.TaxTotal, &o.GrandTotal,
+		&o.GSM, &o.LoopLength, &o.Texture, &o.MillName, &o.YarnThicknessCounts,
+		&o.YarnBagCount, &o.ErrorRate, &o.RollWeight,
+		&o.Notes, &o.Specification, &o.SpecificationSnapshot,
+		&o.Revision, &o.Version, &o.CreatedAt, &o.UpdatedAt)
+	return o, err
+}
+
+func (a *API) loadOrderLines(ctx context.Context, tenantID, orderID string) ([]orderLine, error) {
+	rows, err := a.pool.Query(ctx, `
+		SELECT ol.id, ol.description, ol.quantity::text, ol.unit, ol.unit_rate::text, ol.tax_rate::text,
+		       ol.line_subtotal::text, ol.tax_amount::text, ol.line_total::text,
+		       COALESCE((
+		           SELECT sum(dl.quantity)
+		           FROM delivery_lines dl
+		           JOIN deliveries d ON d.tenant_id = dl.tenant_id AND d.id = dl.delivery_id
+		           WHERE dl.tenant_id = ol.tenant_id AND dl.order_line_id = ol.id AND d.status <> 'cancelled'
+		       ), 0)::text
+		FROM sales_order_lines ol
+		WHERE ol.tenant_id = $1 AND ol.order_id = $2
+		ORDER BY ol.sort_order, ol.created_at`, tenantID, orderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var lines []orderLine
+	for rows.Next() {
+		var l orderLine
+		if err := rows.Scan(&l.ID, &l.Description, &l.Quantity, &l.Unit, &l.UnitRate, &l.TaxRate,
+			&l.LineSubtotal, &l.TaxAmount, &l.LineTotal, &l.DeliveredQuantity); err != nil {
+			return nil, err
+		}
+		lines = append(lines, l)
+	}
+	return lines, rows.Err()
+}
+
+func (a *API) loadOrder(ctx context.Context, tenantID, id string) (salesOrder, error) {
+	o, err := scanOrder(a.pool.QueryRow(ctx, orderSelect+`
+		WHERE o.tenant_id = $1 AND o.id = $2`, tenantID, id))
+	if err != nil {
+		return salesOrder{}, err
+	}
+	o.Lines, err = a.loadOrderLines(ctx, tenantID, id)
+	return o, err
+}
+
+type orderLineInput struct {
+	Description string `json:"description"`
+	Quantity    string `json:"quantity"`
+	Unit        string `json:"unit"`
+	UnitRate    string `json:"unit_rate"`
+	TaxRate     string `json:"tax_rate"`
+}
+
+type orderCreateRequest struct {
+	Specification        json.RawMessage  `json:"specification"`
+	CustomerID           string           `json:"customer_id"`
+	ReceivedDate         string           `json:"received_date"`
+	PromisedDeliveryDate string           `json:"promised_delivery_date"`
+	Priority             string           `json:"priority"`
+	Notes                string           `json:"notes"`
+	GSM                  string           `json:"gsm"`
+	LoopLength           string           `json:"loop_length"`
+	Texture              string           `json:"texture"`
+	MillName             string           `json:"mill_name"`
+	YarnThicknessCounts  string           `json:"yarn_thickness_counts"`
+	YarnBagCount         string           `json:"yarn_bag_count"`
+	ErrorRate            string           `json:"error_rate"`
+	RollWeight           string           `json:"roll_weight"`
+	Lines                []orderLineInput `json:"lines"`
+}
+
+func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "orders.create") {
+		return
+	}
+	var req orderCreateRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if _, err := uuid.Parse(req.CustomerID); err != nil {
+		a.fail(w, r, invalid("customer_id", "INVALID", "Select a valid customer."))
+		return
+	}
+	received, err := parseDate(req.ReceivedDate, "received_date")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	promised, err := parseDate(req.PromisedDeliveryDate, "promised_delivery_date")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if promised.Before(received) {
+		a.fail(w, r, invalid("promised_delivery_date", "DATE_ORDER", "Delivery date must not precede the order received date."))
+		return
+	}
+	if req.Priority == "" {
+		req.Priority = "normal"
+	}
+	switch req.Priority {
+	case "low", "normal", "high", "urgent":
+	default:
+		a.fail(w, r, invalid("priority", "INVALID", "Priority must be low, normal, high or urgent."))
+		return
+	}
+	if len(req.Lines) == 0 || len(req.Lines) > 50 {
+		a.fail(w, r, invalid("lines", "OUT_OF_RANGE", "An order needs between 1 and 50 lines."))
+		return
+	}
+
+	gsm, err := optionalDecimal(req.GSM, "gsm", decimal.Zero, decimal.NewFromInt(100000))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	errorRate, err := optionalDecimal(req.ErrorRate, "error_rate", decimal.Zero, decimal.NewFromInt(100))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	rollWeight, err := optionalDecimal(req.RollWeight, "roll_weight", decimal.Zero, decimal.NewFromInt(1000000))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var yarnBagCount *int
+	if raw := strings.TrimSpace(req.YarnBagCount); raw != "" {
+		n, convErr := strconv.Atoi(raw)
+		if convErr != nil || n < 0 {
+			a.fail(w, r, invalid("yarn_bag_count", "INVALID", "Yarn bag count must be a non-negative whole number."))
+			return
+		}
+		yarnBagCount = &n
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		limit int
+	}{
+		{"mill_name", req.MillName, 200},
+		{"yarn_thickness_counts", req.YarnThicknessCounts, 60},
+		{"loop_length", req.LoopLength, 200},
+		{"texture", req.Texture, 200},
+	} {
+		if len(strings.TrimSpace(field.value)) > field.limit {
+			a.fail(w, r, invalid(field.name, "TOO_LONG", "Value is too long."))
+			return
+		}
+	}
+
+	tenantID := p.ActiveTenant.ID
+	var customerName string
+	if err := a.pool.QueryRow(r.Context(), `
+		SELECT name FROM customers WHERE tenant_id = $1 AND id = $2 AND status = 'active'`,
+		tenantID, req.CustomerID).Scan(&customerName); err != nil {
+		if err == pgx.ErrNoRows {
+			a.fail(w, r, invalid("customer_id", "NOT_FOUND", "Customer was not found."))
+			return
+		}
+		a.fail(w, r, err)
+		return
+	}
+
+	type computedLine struct {
+		input    orderLineInput
+		qty      decimal.Decimal
+		rate     decimal.Decimal
+		taxRate  decimal.Decimal
+		subtotal decimal.Decimal
+		tax      decimal.Decimal
+		total    decimal.Decimal
+	}
+	lines := make([]computedLine, 0, len(req.Lines))
+	subtotal := decimal.Zero
+	taxTotal := decimal.Zero
+	for _, in := range req.Lines {
+		in.Description = strings.TrimSpace(in.Description)
+		if in.Description == "" || len(in.Description) > 500 {
+			a.fail(w, r, invalid("lines", "INVALID", "Each line needs a description of 500 characters or fewer."))
+			return
+		}
+		if in.Unit == "" {
+			in.Unit = "pcs"
+		}
+		if len(in.Unit) > 20 {
+			a.fail(w, r, invalid("lines", "TOO_LONG", "Unit must be 20 characters or fewer."))
+			return
+		}
+		qty, err := parseDecimal(in.Quantity, "quantity", decimal.Zero, decimal.NewFromInt(1_000_000_000), false)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		rate, err := parseDecimal(in.UnitRate, "unit_rate", decimal.Zero, decimal.NewFromInt(1_000_000_000_000), true)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		taxRate, err := parseDecimal(in.TaxRate, "tax_rate", decimal.Zero, decimal.NewFromInt(100), true)
+		if err != nil && strings.TrimSpace(in.TaxRate) != "" {
+			a.fail(w, r, err)
+			return
+		}
+		if strings.TrimSpace(in.TaxRate) == "" {
+			taxRate = decimal.Zero
+			in.TaxRate = "0"
+		}
+		lineSubtotal := qty.Mul(rate)
+		tax := lineSubtotal.Mul(taxRate).Div(decimal.NewFromInt(100))
+		total := lineSubtotal.Add(tax)
+		subtotal = subtotal.Add(lineSubtotal)
+		taxTotal = taxTotal.Add(tax)
+		lines = append(lines, computedLine{input: in, qty: qty, rate: rate, taxRate: taxRate, subtotal: lineSubtotal, tax: tax, total: total})
+	}
+	grandTotal := subtotal.Add(taxTotal)
+	specification := req.Specification
+	if len(specification) == 0 {
+		specification = []byte("{}")
+	}
+
+	var orderID, orderNumber string
+	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		number, err := numbering.Next(r.Context(), tx, tenantID, "order", "ORD-", 5)
+		if err != nil {
+			return err
+		}
+		orderNumber = number
+		if err := tx.QueryRow(r.Context(), `
+			INSERT INTO sales_orders
+				(tenant_id, order_number, customer_id, received_date, promised_delivery_date,
+				 status, priority, currency, subtotal, tax_total, grand_total,
+				 gsm, loop_length, texture, mill_name, yarn_thickness_counts, yarn_bag_count,
+				 error_rate, roll_weight, notes,
+				 specification, specification_snapshot, created_by, updated_by)
+			VALUES ($1,$2,$3,$4,$5,'confirmed',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$20::jsonb,$21,$21)
+			RETURNING id`,
+			tenantID, number, req.CustomerID, received, promised, req.Priority,
+			p.ActiveTenant.Currency, subtotal.StringFixed(4), taxTotal.StringFixed(4),
+			grandTotal.StringFixed(4), gsm, nullIfEmpty(req.LoopLength), nullIfEmpty(req.Texture),
+			nullIfEmpty(req.MillName), nullIfEmpty(req.YarnThicknessCounts), yarnBagCount,
+			errorRate, rollWeight, nullIfEmpty(req.Notes), string(specification), p.User.ID,
+		).Scan(&orderID); err != nil {
+			return err
+		}
+		for i, l := range lines {
+			if _, err := tx.Exec(r.Context(), `
+				INSERT INTO sales_order_lines
+					(tenant_id, order_id, description, quantity, unit, unit_rate, tax_rate,
+					 line_subtotal, tax_amount, line_total, sort_order)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+				tenantID, orderID, l.input.Description, l.qty.String(), l.input.Unit,
+				l.rate.String(), l.taxRate.String(), l.subtotal.StringFixed(4),
+				l.tax.StringFixed(4), l.total.StringFixed(4), i,
+			); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO outbox_events (tenant_id, event_key, aggregate_type, aggregate_id, payload)
+			VALUES ($1, 'order.created', 'sales_order', $2, $3)`,
+			tenantID, orderID, map[string]any{
+				"order_id": orderID, "order_number": orderNumber, "customer_id": req.CustomerID,
+				"promised_delivery_date": promised.Format("2006-01-02"),
+			}); err != nil {
+			return err
+		}
+		return audit.Record(r.Context(), tx, audit.Entry{
+			TenantID: &tenantID, ActorUserID: &p.User.ID,
+			Action: "order.created", EntityType: "sales_order", EntityID: &orderID,
+			After: map[string]any{"order_number": orderNumber, "customer_id": req.CustomerID,
+				"grand_total": grandTotal.StringFixed(2)},
+			CorrelationID: correlationID(r.Context()),
+		})
+	})
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+
+	order, err := a.loadOrder(r.Context(), tenantID, orderID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeData(w, http.StatusCreated, order, nil)
+}
+
+func (a *API) handleListOrders(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "orders.view") {
+		return
+	}
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	customerID := strings.TrimSpace(r.URL.Query().Get("customer_id"))
+	from := strings.TrimSpace(r.URL.Query().Get("from"))
+	to := strings.TrimSpace(r.URL.Query().Get("to"))
+	late := r.URL.Query().Get("late") == "true"
+	limit, err := parseLimit(r.URL.Query().Get("limit"), 50)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var cursorTime *time.Time
+	var cursorID *string
+	if raw := r.URL.Query().Get("cursor"); raw != "" {
+		t, id, err := decodePageCursor(raw)
+		if err != nil {
+			a.fail(w, r, invalid("cursor", "INVALID", "Cursor is invalid."))
+			return
+		}
+		cursorTime, cursorID = &t, &id
+	}
+
+	rows, err := a.pool.Query(r.Context(), orderSelect+`
+		WHERE o.tenant_id = $1
+		  AND ($2 = '' OR o.status = $2)
+		  AND (NULLIF($3,'')::uuid IS NULL OR o.customer_id = NULLIF($3,'')::uuid)
+		  AND (NULLIF($4,'')::date IS NULL OR o.received_date >= NULLIF($4,'')::date)
+		  AND (NULLIF($5,'')::date IS NULL OR o.received_date <= NULLIF($5,'')::date)
+		  AND (NOT $6 OR (o.promised_delivery_date < CURRENT_DATE AND o.status NOT IN ('delivered','cancelled','closed')))
+		  AND ($7::timestamptz IS NULL OR (o.created_at, o.id) < ($7::timestamptz, $8::uuid))
+		ORDER BY o.created_at DESC, o.id DESC
+		LIMIT $9`,
+		p.ActiveTenant.ID, status, customerID, from, to, late, cursorTime, cursorID, limit+1)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	defer rows.Close()
+	orders := []salesOrder{}
+	for rows.Next() {
+		o, err := scanOrder(rows)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		orders = append(orders, o)
+	}
+	if err := rows.Err(); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	meta := map[string]any{"limit": limit, "next_cursor": nil}
+	if len(orders) > limit {
+		last := orders[limit-1]
+		orders = orders[:limit]
+		meta["next_cursor"] = encodePageCursor(last.CreatedAt, last.ID)
+	}
+	writeData(w, http.StatusOK, orders, meta)
+}
+
+func (a *API) handleGetOrder(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "orders.view") {
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := uuid.Parse(id); err != nil {
+		a.fail(w, r, errNotFound)
+		return
+	}
+	o, err := a.loadOrder(r.Context(), p.ActiveTenant.ID, id)
+	if err == pgx.ErrNoRows {
+		a.fail(w, r, errNotFound)
+		return
+	}
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, o, nil)
+}
+
+type rescheduleRequest struct {
+	PromisedDeliveryDate string `json:"promised_delivery_date"`
+	Reason               string `json:"reason"`
+}
+
+func (a *API) handleRescheduleOrder(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "orders.edit") {
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := uuid.Parse(id); err != nil {
+		a.fail(w, r, errNotFound)
+		return
+	}
+	var req rescheduleRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	newDate, err := parseDate(req.PromisedDeliveryDate, "promised_delivery_date")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	tenantID := p.ActiveTenant.ID
+
+	var oldDate string
+	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		var received time.Time
+		var status string
+		if err := tx.QueryRow(r.Context(), `
+			SELECT received_date, promised_delivery_date::text, status FROM sales_orders
+			WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, id).Scan(&received, &oldDate, &status); err != nil {
+			return err
+		}
+		if status == "delivered" || status == "cancelled" || status == "closed" {
+			return invalid("status", "INVALID_STATE", "A completed or cancelled order cannot be rescheduled.")
+		}
+		if newDate.Before(received) {
+			return invalid("promised_delivery_date", "DATE_ORDER", "Delivery date must not precede the order received date.")
+		}
+		if _, err := tx.Exec(r.Context(), `
+			UPDATE sales_orders SET promised_delivery_date = $3, version = version + 1, updated_by = $4
+			WHERE tenant_id = $1 AND id = $2`, tenantID, id, newDate, p.User.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO outbox_events (tenant_id, event_key, aggregate_type, aggregate_id, payload)
+			VALUES ($1, 'order.delivery_date_changed', 'sales_order', $2, $3)`,
+			tenantID, id, map[string]any{"order_id": id, "old_date": oldDate, "new_date": newDate.Format("2006-01-02")}); err != nil {
+			return err
+		}
+		return audit.Record(r.Context(), tx, audit.Entry{
+			TenantID: &tenantID, ActorUserID: &p.User.ID,
+			Action: "order.delivery_date_changed", EntityType: "sales_order", EntityID: &id,
+			Before: map[string]any{"promised_delivery_date": oldDate},
+			After:  map[string]any{"promised_delivery_date": newDate.Format("2006-01-02")},
+			Reason: req.Reason, CorrelationID: correlationID(r.Context()),
+		})
+	})
+	if err == pgx.ErrNoRows {
+		a.fail(w, r, errNotFound)
+		return
+	}
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	o, err := a.loadOrder(r.Context(), tenantID, id)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, o, nil)
+}
+
+type orderActionRequest struct {
+	Reason string `json:"reason"`
+}
+
+func (a *API) handleCancelOrder(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "orders.edit") {
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := uuid.Parse(id); err != nil {
+		a.fail(w, r, errNotFound)
+		return
+	}
+	var req orderActionRequest
+	if err := decodeOptionalJSON(w, r, &req); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	tenantID := p.ActiveTenant.ID
+	var current string
+	if err := a.pool.QueryRow(r.Context(), `
+		SELECT status FROM sales_orders WHERE tenant_id = $1 AND id = $2`, tenantID, id).Scan(&current); err != nil {
+		if err == pgx.ErrNoRows {
+			a.fail(w, r, errNotFound)
+			return
+		}
+		a.fail(w, r, err)
+		return
+	}
+	if current == "delivered" || current == "closed" || current == "cancelled" {
+		a.fail(w, r, invalid("status", "INVALID_TRANSITION", "This order cannot be cancelled in its current state."))
+		return
+	}
+	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.Context(), `
+			UPDATE sales_orders SET status = 'cancelled', version = version + 1, updated_by = $3
+			WHERE tenant_id = $1 AND id = $2`, tenantID, id, p.User.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO outbox_events (tenant_id, event_key, aggregate_type, aggregate_id, payload)
+			VALUES ($1, 'order.cancelled', 'sales_order', $2, $3)`,
+			tenantID, id, map[string]any{"order_id": id, "reason": req.Reason}); err != nil {
+			return err
+		}
+		return audit.Record(r.Context(), tx, audit.Entry{
+			TenantID: &tenantID, ActorUserID: &p.User.ID,
+			Action: "order.cancelled", EntityType: "sales_order", EntityID: &id,
+			Before: map[string]any{"status": current}, After: map[string]any{"status": "cancelled"},
+			Reason: req.Reason, CorrelationID: correlationID(r.Context()),
+		})
+	})
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	o, err := a.loadOrder(r.Context(), tenantID, id)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, o, nil)
+}
+
+// ---------------------------------------------------------------------------
+// Calendar projection
+// ---------------------------------------------------------------------------
+
+type calendarEvent struct {
+	ID           string `json:"id"`
+	Type         string `json:"type"`
+	Date         string `json:"date"`
+	Title        string `json:"title"`
+	OrderID      string `json:"order_id"`
+	OrderNumber  string `json:"order_number"`
+	CustomerName string `json:"customer_name"`
+	Status       string `json:"status"`
+	Priority     string `json:"priority"`
+	Amount       string `json:"amount"`
+	DeliveryID   string `json:"delivery_id,omitempty"`
+	Overdue      bool   `json:"overdue"`
+}
+
+func (a *API) handleCalendarEvents(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "calendar.view") {
+		return
+	}
+	fromRaw := r.URL.Query().Get("from")
+	toRaw := r.URL.Query().Get("to")
+	from, err := parseDate(fromRaw, "from")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	to, err := parseDate(toRaw, "to")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if to.Before(from) || to.Sub(from) > 366*24*time.Hour {
+		a.fail(w, r, invalid("to", "OUT_OF_RANGE", "Calendar range must be at most 366 days."))
+		return
+	}
+	tenantID := p.ActiveTenant.ID
+	var events []calendarEvent
+
+	orderRows, err := a.pool.Query(r.Context(), `
+		SELECT o.id, o.order_number, c.name, o.status, o.priority, o.grand_total::text,
+		       o.received_date::text, o.promised_delivery_date::text
+		FROM sales_orders o
+		JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
+		WHERE o.tenant_id = $1
+		  AND (o.received_date BETWEEN $2 AND $3 OR o.promised_delivery_date BETWEEN $2 AND $3)
+		ORDER BY o.received_date`, tenantID, from, to)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	defer orderRows.Close()
+	today := time.Now().Format("2006-01-02")
+	for orderRows.Next() {
+		var id, number, customer, status, priority, amount, received, promised string
+		if err := orderRows.Scan(&id, &number, &customer, &status, &priority, &amount, &received, &promised); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		if received >= from.Format("2006-01-02") && received <= to.Format("2006-01-02") {
+			events = append(events, calendarEvent{
+				ID: "order-received-" + id, Type: "order_received", Date: received,
+				Title: "Order " + number + " received", OrderID: id, OrderNumber: number,
+				CustomerName: customer, Status: status, Priority: priority, Amount: amount,
+			})
+		}
+		if promised >= from.Format("2006-01-02") && promised <= to.Format("2006-01-02") {
+			events = append(events, calendarEvent{
+				ID: "order-promised-" + id, Type: "delivery_due", Date: promised,
+				Title: "Delivery due · " + number, OrderID: id, OrderNumber: number,
+				CustomerName: customer, Status: status, Priority: priority, Amount: amount,
+				Overdue: promised < today && status != "delivered" && status != "cancelled" && status != "closed",
+			})
+		}
+	}
+	if err := orderRows.Err(); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+
+	deliveryRows, err := a.pool.Query(r.Context(), `
+		SELECT d.id, d.delivery_number, d.delivery_date::text, d.status,
+		       o.id, o.order_number, c.name, o.priority
+		FROM deliveries d
+		JOIN sales_orders o ON o.tenant_id = d.tenant_id AND o.id = d.order_id
+		JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
+		WHERE d.tenant_id = $1 AND d.delivery_date BETWEEN $2 AND $3
+		ORDER BY d.delivery_date`, tenantID, from, to)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	defer deliveryRows.Close()
+	for deliveryRows.Next() {
+		var id, number, date, status, orderID, orderNumber, customer, priority string
+		if err := deliveryRows.Scan(&id, &number, &date, &status, &orderID, &orderNumber, &customer, &priority); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		events = append(events, calendarEvent{
+			ID: "delivery-" + id, Type: "delivery", Date: date, Title: "Delivery " + number,
+			OrderID: orderID, OrderNumber: orderNumber, CustomerName: customer,
+			Status: status, Priority: priority, DeliveryID: id,
+		})
+	}
+	if events == nil {
+		events = []calendarEvent{}
+	}
+	writeData(w, http.StatusOK, events, map[string]any{"from": from.Format("2006-01-02"), "to": to.Format("2006-01-02")})
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard
+// ---------------------------------------------------------------------------
+
+func (a *API) handleDashboardSummary(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "dashboard.view") {
+		return
+	}
+	tenantID := p.ActiveTenant.ID
+	cacheKey := "tenant:" + tenantID + ":dashboard:summary"
+	if a.serveCached(w, r, cacheKey) {
+		return
+	}
+	var (
+		customers, openOrders, overdueOrders, dueSoon, overdueInvoices, openInvoices int
+		outstanding, receivedThisMonth, invoicedThisMonth, pipelineValue             string
+	)
+	err := a.pool.QueryRow(r.Context(), `
+		SELECT
+			(SELECT count(*) FROM customers WHERE tenant_id = $1 AND status = 'active'),
+			(SELECT count(*) FROM sales_orders WHERE tenant_id = $1 AND status NOT IN ('delivered','cancelled','closed')),
+			(SELECT count(*) FROM sales_orders WHERE tenant_id = $1 AND promised_delivery_date < CURRENT_DATE
+				AND status NOT IN ('delivered','cancelled','closed')),
+			(SELECT count(*) FROM sales_orders WHERE tenant_id = $1 AND promised_delivery_date BETWEEN CURRENT_DATE AND CURRENT_DATE + 7
+				AND status NOT IN ('delivered','cancelled','closed')),
+			(SELECT count(*) FROM sales_invoices WHERE tenant_id = $1 AND status IN ('issued','partially_paid')
+				AND due_date < CURRENT_DATE AND (grand_total + debit_total - credit_total) > amount_paid),
+			(SELECT count(*) FROM sales_invoices WHERE tenant_id = $1 AND status IN ('issued','partially_paid')),
+			(SELECT COALESCE(sum(grand_total + debit_total - credit_total - amount_paid),0)::text FROM sales_invoices
+				WHERE tenant_id = $1 AND status IN ('issued','partially_paid')),
+			(SELECT COALESCE(sum(amount),0)::text FROM customer_receipts
+				WHERE tenant_id = $1 AND status = 'posted' AND receipt_date >= date_trunc('month', CURRENT_DATE)),
+			(SELECT COALESCE(sum(grand_total),0)::text FROM sales_invoices
+				WHERE tenant_id = $1 AND status <> 'draft' AND status <> 'void' AND invoice_date >= date_trunc('month', CURRENT_DATE)),
+			(SELECT COALESCE(sum(grand_total),0)::text FROM sales_orders
+				WHERE tenant_id = $1 AND status NOT IN ('delivered','cancelled','closed'))
+	`, tenantID).Scan(&customers, &openOrders, &overdueOrders, &dueSoon, &overdueInvoices,
+		&openInvoices, &outstanding, &receivedThisMonth, &invoicedThisMonth, &pipelineValue)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+
+	type dashboardSalesDay struct {
+		Date      string `json:"date"`
+		NetSales  string `json:"net_sales"`
+		Invoices  int    `json:"invoices"`
+		Customers int    `json:"customers"`
+	}
+	salesByDay := make([]dashboardSalesDay, 0, 7)
+	dayRows, err := a.pool.Query(r.Context(), `
+		SELECT d::date::text,
+		       COALESCE(sum(i.grand_total + i.debit_total - i.credit_total), 0)::text,
+		       count(i.id),
+		       count(DISTINCT i.customer_id)
+		FROM generate_series(CURRENT_DATE - INTERVAL '6 days', CURRENT_DATE, INTERVAL '1 day') AS d
+		LEFT JOIN sales_invoices i
+		       ON i.tenant_id = $1 AND i.invoice_date = d::date AND i.status NOT IN ('draft','void')
+		GROUP BY d
+		ORDER BY d`, tenantID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	for dayRows.Next() {
+		var day dashboardSalesDay
+		var net string
+		if err := dayRows.Scan(&day.Date, &net, &day.Invoices, &day.Customers); err != nil {
+			dayRows.Close()
+			a.fail(w, r, err)
+			return
+		}
+		day.NetSales = moneyString(decimal.RequireFromString(net))
+		salesByDay = append(salesByDay, day)
+	}
+	dayRows.Close()
+	if err := dayRows.Err(); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+
+	type dashboardStage struct {
+		Status string `json:"status"`
+		Value  string `json:"value"`
+		Orders int    `json:"orders"`
+	}
+	salesByStatus := []dashboardStage{}
+	stageRows, err := a.pool.Query(r.Context(), `
+		SELECT status, COALESCE(sum(grand_total), 0)::text, count(*)
+		FROM sales_orders
+		WHERE tenant_id = $1 AND status <> 'cancelled'
+		GROUP BY status
+		ORDER BY sum(grand_total) DESC, status`, tenantID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	for stageRows.Next() {
+		var stage dashboardStage
+		var value string
+		if err := stageRows.Scan(&stage.Status, &value, &stage.Orders); err != nil {
+			stageRows.Close()
+			a.fail(w, r, err)
+			return
+		}
+		stage.Value = moneyString(decimal.RequireFromString(value))
+		salesByStatus = append(salesByStatus, stage)
+	}
+	stageRows.Close()
+	if err := stageRows.Err(); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+
+	// Insight metrics: growth, efficiency and receivables health.
+	var (
+		lastMonthInvoiced, avgOrderValue, receipts90, invoiced90 string
+		productionInput, productionReject, overdueAmount         string
+		orders90, deliveries90, onTime90, invoicedCustomers90    int
+		repeatCustomers90                                        int
+	)
+	err = a.pool.QueryRow(r.Context(), `
+		SELECT
+			(SELECT COALESCE(sum(grand_total),0)::text FROM sales_invoices
+				WHERE tenant_id = $1 AND status NOT IN ('draft','void')
+				AND invoice_date >= date_trunc('month', CURRENT_DATE) - INTERVAL '1 month'
+				AND invoice_date < date_trunc('month', CURRENT_DATE)),
+			(SELECT COALESCE(avg(grand_total),0)::text FROM sales_orders
+				WHERE tenant_id = $1 AND status <> 'cancelled' AND received_date >= CURRENT_DATE - 90),
+			(SELECT count(*) FROM sales_orders
+				WHERE tenant_id = $1 AND status <> 'cancelled' AND received_date >= CURRENT_DATE - 90),
+			(SELECT count(*) FROM deliveries d
+				JOIN sales_orders o ON o.tenant_id = d.tenant_id AND o.id = d.order_id
+				WHERE d.tenant_id = $1 AND d.status = 'delivered' AND d.delivery_date >= CURRENT_DATE - 90),
+			(SELECT count(*) FROM deliveries d
+				JOIN sales_orders o ON o.tenant_id = d.tenant_id AND o.id = d.order_id
+				WHERE d.tenant_id = $1 AND d.status = 'delivered' AND d.delivery_date >= CURRENT_DATE - 90
+				AND d.delivery_date <= o.promised_delivery_date),
+			(SELECT COALESCE(sum(amount),0)::text FROM customer_receipts
+				WHERE tenant_id = $1 AND status = 'posted' AND receipt_date >= CURRENT_DATE - 90),
+			(SELECT COALESCE(sum(grand_total),0)::text FROM sales_invoices
+				WHERE tenant_id = $1 AND status NOT IN ('draft','void') AND invoice_date >= CURRENT_DATE - 90),
+			(SELECT count(DISTINCT customer_id) FROM sales_invoices
+				WHERE tenant_id = $1 AND status NOT IN ('draft','void') AND invoice_date >= CURRENT_DATE - 90),
+			(SELECT count(*) FROM (
+				SELECT customer_id FROM sales_invoices
+				WHERE tenant_id = $1 AND status NOT IN ('draft','void') AND invoice_date >= CURRENT_DATE - 90
+				GROUP BY customer_id HAVING count(*) > 1) repeaters),
+			(SELECT COALESCE(sum(input_quantity),0)::text FROM production_entries
+				WHERE tenant_id = $1 AND status = 'posted' AND production_date >= CURRENT_DATE - 30),
+			(SELECT COALESCE(sum(reject_quantity),0)::text FROM production_entries
+				WHERE tenant_id = $1 AND status = 'posted' AND production_date >= CURRENT_DATE - 30),
+			(SELECT COALESCE(sum(grand_total + debit_total - credit_total - amount_paid),0)::text
+				FROM sales_invoices
+				WHERE tenant_id = $1 AND status IN ('issued','partially_paid') AND due_date < CURRENT_DATE)
+	`, tenantID).Scan(&lastMonthInvoiced, &avgOrderValue, &orders90, &deliveries90, &onTime90,
+		&receipts90, &invoiced90, &invoicedCustomers90, &repeatCustomers90,
+		&productionInput, &productionReject, &overdueAmount)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+
+	insights := map[string]any{
+		"last_month_invoiced":             moneyString(decimal.RequireFromString(lastMonthInvoiced)),
+		"revenue_growth_percent":          growthPercent(decimal.RequireFromString(invoicedThisMonth), decimal.RequireFromString(lastMonthInvoiced)),
+		"average_order_value":             moneyString(decimal.RequireFromString(avgOrderValue)),
+		"orders_last_90_days":             orders90,
+		"deliveries_last_90_days":         deliveries90,
+		"on_time_delivery_percent":        ratioPercent(float64(onTime90), float64(deliveries90)),
+		"collection_rate_percent":         ratioPercent(decimalRatio(receipts90, invoiced90)),
+		"invoiced_last_90_days":           moneyString(decimal.RequireFromString(invoiced90)),
+		"received_last_90_days":           moneyString(decimal.RequireFromString(receipts90)),
+		"days_sales_outstanding":          daysSalesOutstanding(outstanding, invoiced90),
+		"repeat_customer_percent":         ratioPercent(float64(repeatCustomers90), float64(invoicedCustomers90)),
+		"invoiced_customers_last_90_days": invoicedCustomers90,
+		"reject_rate_percent":             ratioPercent(decimalRatio(productionReject, productionInput)),
+		"production_input_last_30_days":   moneyString(decimal.RequireFromString(productionInput)),
+		"overdue_amount":                  moneyString(decimal.RequireFromString(overdueAmount)),
+	}
+
+	type dashboardTopCustomer struct {
+		CustomerID string `json:"customer_id"`
+		Name       string `json:"name"`
+		Revenue    string `json:"revenue"`
+		Invoices   int    `json:"invoices"`
+	}
+	topCustomers := []dashboardTopCustomer{}
+	customerRows, err := a.pool.Query(r.Context(), `
+		SELECT customer_id::text, customer_name,
+		       sum(grand_total + debit_total - credit_total)::text, count(*)
+		FROM sales_invoices
+		WHERE tenant_id = $1 AND status NOT IN ('draft','void') AND invoice_date >= CURRENT_DATE - 90
+		GROUP BY customer_id, customer_name
+		ORDER BY sum(grand_total + debit_total - credit_total) DESC, customer_name
+		LIMIT 5`, tenantID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	for customerRows.Next() {
+		var top dashboardTopCustomer
+		var revenue string
+		if err := customerRows.Scan(&top.CustomerID, &top.Name, &revenue, &top.Invoices); err != nil {
+			customerRows.Close()
+			a.fail(w, r, err)
+			return
+		}
+		top.Revenue = moneyString(decimal.RequireFromString(revenue))
+		topCustomers = append(topCustomers, top)
+	}
+	customerRows.Close()
+	if err := customerRows.Err(); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	insights["top_customers"] = topCustomers
+
+	type dashboardAgingBucket struct {
+		Bucket   string `json:"bucket"`
+		Amount   string `json:"amount"`
+		Invoices int    `json:"invoices"`
+	}
+	agingBuckets := []dashboardAgingBucket{
+		{Bucket: "current"},
+		{Bucket: "1-15"},
+		{Bucket: "16-30"},
+		{Bucket: "31-60"},
+		{Bucket: "60+"},
+	}
+	agingRows, err := a.pool.Query(r.Context(), `
+		SELECT bucket, COALESCE(sum(outstanding),0)::text, count(*)
+		FROM (
+			SELECT CASE
+				WHEN due_date >= CURRENT_DATE THEN 'current'
+				WHEN due_date >= CURRENT_DATE - 15 THEN '1-15'
+				WHEN due_date >= CURRENT_DATE - 30 THEN '16-30'
+				WHEN due_date >= CURRENT_DATE - 60 THEN '31-60'
+				ELSE '60+' END AS bucket,
+				grand_total + debit_total - credit_total - amount_paid AS outstanding
+			FROM sales_invoices
+			WHERE tenant_id = $1 AND status IN ('issued','partially_paid')
+				AND (grand_total + debit_total - credit_total - amount_paid) > 0
+		) open_invoices
+		GROUP BY bucket`, tenantID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	agingAmounts := map[string]decimal.Decimal{}
+	agingCounts := map[string]int{}
+	for agingRows.Next() {
+		var bucket, amount string
+		var invoices int
+		if err := agingRows.Scan(&bucket, &amount, &invoices); err != nil {
+			agingRows.Close()
+			a.fail(w, r, err)
+			return
+		}
+		agingAmounts[bucket] = decimal.RequireFromString(amount)
+		agingCounts[bucket] = invoices
+	}
+	agingRows.Close()
+	if err := agingRows.Err(); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	for i := range agingBuckets {
+		amount, ok := agingAmounts[agingBuckets[i].Bucket]
+		if !ok {
+			amount = decimal.Zero
+		}
+		agingBuckets[i].Amount = moneyString(amount)
+		agingBuckets[i].Invoices = agingCounts[agingBuckets[i].Bucket]
+	}
+	insights["receivables_aging"] = agingBuckets
+
+	a.writeCachedJSON(w, r, cacheKey, http.StatusOK, map[string]any{
+		"customers":           customers,
+		"open_orders":         openOrders,
+		"overdue_orders":      overdueOrders,
+		"due_soon_orders":     dueSoon,
+		"open_invoices":       openInvoices,
+		"overdue_invoices":    overdueInvoices,
+		"outstanding":         moneyString(decimal.RequireFromString(outstanding)),
+		"received_this_month": moneyString(decimal.RequireFromString(receivedThisMonth)),
+		"invoiced_this_month": moneyString(decimal.RequireFromString(invoicedThisMonth)),
+		"pipeline_value":      moneyString(decimal.RequireFromString(pipelineValue)),
+		"sales_by_day":        salesByDay,
+		"sales_by_status":     salesByStatus,
+		"insights":            insights,
+	}, nil)
+}
+
+// ratioPercent returns a one-decimal percentage, guarding against division by zero.
+func ratioPercent(numerator, denominator float64) float64 {
+	if denominator <= 0 || numerator <= 0 {
+		return 0
+	}
+	return math.Round(numerator/denominator*1000) / 10
+}
+
+// growthPercent returns the percentage change between two invoiced totals.
+func growthPercent(current, previous decimal.Decimal) float64 {
+	if previous.IsZero() {
+		return 0
+	}
+	change, _ := current.Sub(previous).Div(previous).Mul(decimal.NewFromInt(100)).Float64()
+	return math.Round(change*10) / 10
+}
+
+// decimalRatio converts two decimal totals into a float ratio numerator.
+func decimalRatio(numerator, denominator string) (float64, float64) {
+	return decimal.RequireFromString(numerator).InexactFloat64(), decimal.RequireFromString(denominator).InexactFloat64()
+}
+
+// daysSalesOutstanding estimates how many days of billing are still uncollected.
+func daysSalesOutstanding(outstanding, invoiced90 string) int {
+	billed := decimal.RequireFromString(invoiced90)
+	if !billed.IsPositive() {
+		return 0
+	}
+	open := decimal.RequireFromString(outstanding)
+	days, _ := open.Div(billed.Div(decimal.NewFromInt(90))).Float64()
+	if days <= 0 {
+		return 0
+	}
+	return int(math.Round(days))
+}
+
+// decodeOptionalJSON tolerates an empty body for action endpoints.
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	if r.ContentLength == 0 {
+		return nil
+	}
+	return decodeJSON(w, r, dst)
+}

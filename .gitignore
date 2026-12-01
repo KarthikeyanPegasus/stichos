@@ -1,0 +1,28 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+server/.env
+server/.env.*
+!server/.env.example
+
+# Go
+server/bin/
+server/coverage.out
+*.test
+
+# Node / Vite
+web/node_modules/
+web/dist/
+web/.vite/
+*.tsbuildinfo
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Local runtime artifacts (may contain tenant PII or documents)
+*.log
+tmp/
+server/uploads/

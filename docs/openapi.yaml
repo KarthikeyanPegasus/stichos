@@ -1,0 +1,5154 @@
+openapi: 3.1.0
+info:
+  title: Sewio API
+  version: 0.1.0
+  description: 'Implemented subset of the Sewio contract (GBS-API-001). All tenant-scoped
+
+    endpoints derive the tenant from the authenticated session and reject access to
+
+    records outside that tenant.
+
+    '
+servers:
+- url: http://localhost:8080/api/v1
+  description: Local development
+tags:
+- name: Health
+- name: Auth
+- name: Onboarding
+- name: Customers
+- name: Settings
+- name: Orders
+- name: Quotations
+- name: Expenses
+- name: Calendar
+- name: Deliveries
+- name: Billing
+- name: Inventory
+- name: Catalogue
+- name: Procurement
+- name: Dashboard
+- name: Implemented
+  description: Endpoints implemented in the current build
+paths:
+  /health/live:
+    get:
+      tags:
+      - Health
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: Process is alive
+  /health/ready:
+    get:
+      tags:
+      - Health
+      summary: Readiness probe
+      security: []
+      responses:
+        '200':
+          description: Database reachable
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /auth/config:
+    get:
+      tags:
+      - Auth
+      summary: Public authentication capability flags
+      security: []
+      responses:
+        '200':
+          description: SSO and signup availability
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      google_sso_enabled:
+                        type: boolean
+                      allow_signup:
+                        type: boolean
+  /auth/register:
+    post:
+      tags:
+      - Auth
+      summary: Create a user and first workspace
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - email
+              - password
+              - display_name
+              - business_name
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+                  minLength: 8
+                  maxLength: 72
+                display_name:
+                  type: string
+                business_name:
+                  type: string
+      responses:
+        '201':
+          description: Workspace created and session started
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AuthResponse'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Validation'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /auth/login:
+    post:
+      tags:
+      - Auth
+      summary: Sign in with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - email
+              - password
+              properties:
+                email:
+                  type: string
+                  format: email
+                password:
+                  type: string
+      responses:
+        '200':
+          description: Session started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+  /auth/logout:
+    post:
+      tags:
+      - Auth
+      summary: Revoke the current session
+      responses:
+        '204':
+          description: Signed out
+  /auth/refresh:
+    post:
+      tags:
+      - Auth
+      summary: Rotate the session token
+      responses:
+        '200':
+          description: New session issued; the previous token is revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/me:
+    get:
+      tags:
+      - Auth
+      summary: Current user, memberships and permissions
+      responses:
+        '200':
+          description: Principal
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Me'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /auth/select-tenant:
+    post:
+      tags:
+      - Auth
+      summary: Switch the active workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - tenant_id
+              properties:
+                tenant_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: Active tenant changed
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /auth/google/start:
+    get:
+      tags:
+      - Auth
+      summary: Start Google OIDC sign-in (authorization code + PKCE)
+      security: []
+      parameters:
+      - in: query
+        name: business_name
+        schema:
+          type: string
+        description: Workspace name used when a new Google user signs up.
+      - in: query
+        name: redirect
+        schema:
+          type: string
+        description: Same-origin frontend path to return to after sign-in.
+      responses:
+        '302':
+          description: Redirect to Google
+        '503':
+          description: Google SSO is not configured
+  /auth/google/callback:
+    get:
+      tags:
+      - Auth
+      summary: Google OIDC redirect handler
+      security: []
+      parameters:
+      - in: query
+        name: code
+        schema:
+          type: string
+      - in: query
+        name: state
+        schema:
+          type: string
+      - in: query
+        name: error
+        schema:
+          type: string
+      responses:
+        '302':
+          description: Session cookie set and browser redirected to the frontend
+        '401':
+          description: Identity verification failed (JSON when requested)
+  /onboarding/status:
+    get:
+      tags:
+      - Onboarding
+      summary: Onboarding progress and checklist
+      responses:
+        '200':
+          description: Status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/OnboardingStatus'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /onboarding/business-profile:
+    put:
+      tags:
+      - Onboarding
+      summary: Save the business profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BusinessProfileInput'
+      responses:
+        '200':
+          description: Saved profile
+        '422':
+          $ref: '#/components/responses/Validation'
+  /onboarding/complete:
+    post:
+      tags:
+      - Onboarding
+      summary: Activate the workspace
+      responses:
+        '200':
+          description: Onboarding completed and outbox event emitted
+  /settings/business:
+    get:
+      tags:
+      - Settings
+      summary: Read the business profile
+      responses:
+        '200':
+          description: Business profile
+  /settings/storefront:
+    get:
+      tags:
+      - Settings
+      summary: Read the public storefront configuration
+      responses:
+        '200':
+          description: Storefront configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/StorefrontAdmin'
+    put:
+      tags:
+      - Settings
+      summary: Update the public storefront configuration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StorefrontSettings'
+      responses:
+        '200':
+          description: Updated storefront configuration
+  /locations:
+    get:
+      tags:
+      - Settings
+      summary: List tenant locations
+      responses:
+        '200':
+          description: Locations
+    post:
+      tags:
+      - Settings
+      summary: Create a location
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              properties:
+                name:
+                  type: string
+                code:
+                  type: string
+                location_type:
+                  type: string
+                  enum:
+                  - workshop
+                  - warehouse
+                  - office
+                  - store
+                is_default:
+                  type: boolean
+      responses:
+        '201':
+          description: Location created
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /customers:
+    get:
+      tags:
+      - Customers
+      summary: Search customers
+      parameters:
+      - in: query
+        name: q
+        schema:
+          type: string
+        description: Name
+        code: null
+        phone or GSTIN: null
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - active
+          - inactive
+      - in: query
+        name: type
+        schema:
+          type: string
+          enum:
+          - business
+          - person
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+      - in: query
+        name: cursor
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Customers
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Customer'
+                  meta:
+                    type: object
+                    properties:
+                      limit:
+                        type: integer
+                      next_cursor:
+                        type:
+                        - string
+                        - 'null'
+    post:
+      tags:
+      - Customers
+      summary: Create a customer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomerInput'
+      responses:
+        '201':
+          description: Customer created. `meta.warnings` lists possible duplicates.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Customer'
+                  meta:
+                    type: object
+                    properties:
+                      warnings:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/DuplicateWarning'
+        '422':
+          $ref: '#/components/responses/Validation'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /customers/{id}:
+    parameters:
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Customers
+      summary: Read a customer
+      responses:
+        '200':
+          description: Customer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Customer'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags:
+      - Customers
+      summary: Update a customer with optimistic concurrency
+      parameters:
+      - in: header
+        name: If-Match
+        schema:
+          type: string
+        description: Optional record version; `version` in the body also works.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomerUpdate'
+      responses:
+        '200':
+          description: Updated customer
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /dashboard/summary:
+    get:
+      tags:
+      - Dashboard
+      summary: Order, receivables and customer KPIs
+      responses:
+        '200':
+          description: Dashboard summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/DashboardSummary'
+  /orders:
+    get:
+      tags:
+      - Orders
+      summary: List sales orders
+      parameters:
+      - in: query
+        name: status
+        schema:
+          type: string
+      - in: query
+        name: customer_id
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: late
+        schema:
+          type: boolean
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - in: query
+        name: cursor
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Orders
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SalesOrder'
+    post:
+      tags:
+      - Orders
+      summary: Create a confirmed sales order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SalesOrderInput'
+      responses:
+        '201':
+          description: Order created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/SalesOrder'
+        '422':
+          $ref: '#/components/responses/Validation'
+  /orders/{id}:
+    parameters:
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Orders
+      summary: Order detail with line delivery progress
+      responses:
+        '200':
+          description: Order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/SalesOrder'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /orders/{id}/reschedule:
+    post:
+      tags:
+      - Orders
+      summary: Move the promised delivery date
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - promised_delivery_date
+              properties:
+                promised_delivery_date:
+                  type: string
+                  format: date
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Updated order
+        '422':
+          $ref: '#/components/responses/Validation'
+  /orders/{id}/cancel:
+    post:
+      tags:
+      - Orders
+      summary: Cancel an order
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+      responses:
+        '200':
+          description: Cancelled order
+  /calendar/events:
+    get:
+      tags:
+      - Calendar
+      summary: Order received, promised delivery and planned delivery events
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Calendar events
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CalendarEvent'
+  /deliveries:
+    get:
+      tags:
+      - Deliveries
+      summary: List deliveries
+      parameters:
+      - in: query
+        name: order_id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Deliveries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Delivery'
+    post:
+      tags:
+      - Deliveries
+      summary: Plan a full or partial delivery
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeliveryInput'
+      responses:
+        '201':
+          description: Delivery created
+        '422':
+          $ref: '#/components/responses/Validation'
+  /deliveries/{id}:
+    get:
+      tags:
+      - Deliveries
+      summary: Delivery detail
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Delivery
+  /deliveries/{id}/dispatch:
+    post:
+      tags:
+      - Deliveries
+      summary: Mark a planned delivery as dispatched
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Dispatched delivery
+  /deliveries/{id}/deliver:
+    post:
+      tags:
+      - Deliveries
+      summary: Confirm delivery and update order fulfilment
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Delivered delivery
+  /invoices:
+    get:
+      tags:
+      - Billing
+      summary: List invoices
+      parameters:
+      - in: query
+        name: status
+        schema:
+          type: string
+      - in: query
+        name: customer_id
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: overdue
+        schema:
+          type: boolean
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      - in: query
+        name: cursor
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Invoices
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Invoice'
+    post:
+      tags:
+      - Billing
+      summary: Create a draft invoice from an order or manual lines
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvoiceInput'
+      responses:
+        '201':
+          description: Invoice created
+        '409':
+          description: An active invoice already exists for the order
+        '422':
+          $ref: '#/components/responses/Validation'
+  /invoices/{id}:
+    get:
+      tags:
+      - Billing
+      summary: Invoice detail with lines and amount in words
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Invoice
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Invoice'
+  /invoices/{id}/issue:
+    post:
+      tags:
+      - Billing
+      summary: Issue a draft invoice
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Issued invoice
+  /invoices/{id}/void:
+    post:
+      tags:
+      - Billing
+      summary: Void an unpaid invoice
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Void invoice
+  /customer-receipts:
+    get:
+      tags:
+      - Billing
+      summary: List customer receipts
+      parameters:
+      - in: query
+        name: customer_id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Receipts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Receipt'
+    post:
+      tags:
+      - Billing
+      summary: Post a customer receipt and allocate it to invoices
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiptInput'
+      responses:
+        '201':
+          description: Receipt posted
+        '422':
+          $ref: '#/components/responses/Validation'
+  /customer-receipts/{id}:
+    get:
+      tags:
+      - Billing
+      summary: Receipt detail with allocations
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Receipt
+  /quotations:
+    get:
+      tags:
+      - Quotations
+      summary: List quotations
+      parameters:
+      - in: query
+        name: status
+        schema:
+          type: string
+      - in: query
+        name: customer_id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Quotations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Quotation'
+    post:
+      tags:
+      - Quotations
+      summary: Create a quotation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuotationInput'
+      responses:
+        '201':
+          description: Quotation created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/Quotation'
+  /quotations/{id}:
+    get:
+      tags:
+      - Quotations
+      summary: Quotation detail
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Quotation
+  /quotations/{id}/{action}:
+    post:
+      tags:
+      - Quotations
+      summary: Send, accept or reject a quotation
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: action
+        required: true
+        schema:
+          type: string
+          enum:
+          - send
+          - accept
+          - reject
+      responses:
+        '200':
+          description: Updated quotation
+        '422':
+          $ref: '#/components/responses/Validation'
+  /quotations/{id}/convert:
+    post:
+      tags:
+      - Quotations
+      summary: Convert a quotation into a confirmed sales order
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - received_date
+              - promised_delivery_date
+              properties:
+                received_date:
+                  type: string
+                  format: date
+                promised_delivery_date:
+                  type: string
+                  format: date
+      responses:
+        '201':
+          description: Order created or existing converted order returned
+  /expenses:
+    get:
+      tags:
+      - Expenses
+      summary: List expenses
+      parameters:
+      - in: query
+        name: status
+        schema:
+          type: string
+      - in: query
+        name: category
+        schema:
+          type: string
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Expenses with total in meta
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Expense'
+    post:
+      tags:
+      - Expenses
+      summary: Submit an expense
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpenseInput'
+      responses:
+        '201':
+          description: Expense submitted
+        '422':
+          $ref: '#/components/responses/Validation'
+  /expenses/{id}/{action}:
+    post:
+      tags:
+      - Expenses
+      summary: Approve, reject or post an expense
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: action
+        required: true
+        schema:
+          type: string
+          enum:
+          - approve
+          - reject
+          - post
+      responses:
+        '200':
+          description: Updated expense
+        '422':
+          $ref: '#/components/responses/Validation'
+  /finance/receivables-aging:
+    get:
+      tags:
+      - Billing
+      summary: Receivables ageing buckets by customer
+      responses:
+        '200':
+          description: Ageing report
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/AgingReport'
+  /units:
+    get:
+      tags:
+      - Inventory
+      summary: List units of measure
+      responses:
+        '200':
+          description: Units
+    post:
+      tags:
+      - Inventory
+      summary: Create a unit of measure
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - code
+              - name
+              properties:
+                code:
+                  type: string
+                name:
+                  type: string
+                dimension:
+                  type: string
+                precision:
+                  type: integer
+      responses:
+        '201':
+          description: Unit created
+  /products:
+    get:
+      tags:
+      - Catalogue
+      summary: List products
+      parameters:
+      - in: query
+        name: q
+        schema:
+          type: string
+      - in: query
+        name: status
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Products
+    post:
+      tags:
+      - Catalogue
+      summary: Create a product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - sku
+              - name
+              properties:
+                sku:
+                  type: string
+                name:
+                  type: string
+                product_type:
+                  type: string
+                  enum:
+                  - goods
+                  - service
+                category_id:
+                  type: string
+                  format: uuid
+                base_unit_id:
+                  type: string
+                  format: uuid
+                default_sale_rate:
+                  type: string
+                default_tax_rate:
+                  type: string
+      responses:
+        '201':
+          description: Product created
+  /products/{id}:
+    parameters:
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Catalogue
+      summary: Product detail
+      responses:
+        '200':
+          description: Product
+    patch:
+      tags:
+      - Catalogue
+      summary: Update a product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Updated product
+  /materials:
+    get:
+      tags:
+      - Inventory
+      summary: List materials
+      parameters:
+      - in: query
+        name: q
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Materials
+    post:
+      tags:
+      - Inventory
+      summary: Create a material
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - code
+              - name
+              properties:
+                code:
+                  type: string
+                name:
+                  type: string
+                base_unit_id:
+                  type: string
+                  format: uuid
+                tracking_mode:
+                  type: string
+                  enum:
+                  - none
+                  - lot
+                reorder_level:
+                  type: string
+                reorder_quantity:
+                  type: string
+                standard_cost:
+                  type: string
+      responses:
+        '201':
+          description: Material created
+  /materials/{id}:
+    parameters:
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Inventory
+      summary: Material detail
+      responses:
+        '200':
+          description: Material
+    patch:
+      tags:
+      - Inventory
+      summary: Update a material
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Updated material
+  /warehouses:
+    get:
+      tags:
+      - Inventory
+      summary: List warehouses
+      responses:
+        '200':
+          description: Warehouses
+    post:
+      tags:
+      - Inventory
+      summary: Create a warehouse
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              properties:
+                name:
+                  type: string
+                code:
+                  type: string
+                location_id:
+                  type: string
+                  format: uuid
+      responses:
+        '201':
+          description: Warehouse created
+  /inventory/balances:
+    get:
+      tags:
+      - Inventory
+      summary: Stock balances
+      parameters:
+      - in: query
+        name: material_id
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: location_id
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: low_stock
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: Balances
+  /inventory/ledger:
+    get:
+      tags:
+      - Inventory
+      summary: Stock ledger
+      parameters:
+      - in: query
+        name: material_id
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Ledger lines
+  /inventory/receipts:
+    post:
+      tags:
+      - Inventory
+      summary: Post a stock receipt
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MovementInput'
+      responses:
+        '201':
+          description: Receipt posted
+        '422':
+          $ref: '#/components/responses/Validation'
+  /inventory/issues:
+    post:
+      tags:
+      - Inventory
+      summary: Issue stock
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MovementInput'
+      responses:
+        '201':
+          description: Issue posted
+        '422':
+          $ref: '#/components/responses/Validation'
+  /inventory/transfers:
+    post:
+      tags:
+      - Inventory
+      summary: Transfer stock between warehouses
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MovementInput'
+      responses:
+        '201':
+          description: Transfer posted
+  /inventory/adjustments:
+    post:
+      tags:
+      - Inventory
+      summary: Post a signed stock adjustment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MovementInput'
+      responses:
+        '201':
+          description: Adjustment posted
+  /inventory/low-stock:
+    get:
+      tags:
+      - Inventory
+      summary: Materials below reorder level
+      responses:
+        '200':
+          description: Low-stock materials
+  /inventory/stock-counts:
+    get:
+      tags:
+      - Inventory
+      summary: List stock counts
+      responses:
+        '200':
+          description: Stock counts
+    post:
+      tags:
+      - Inventory
+      summary: Create a stock count
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - location_id
+              - lines
+              properties:
+                location_id:
+                  type: string
+                  format: uuid
+                notes:
+                  type: string
+                lines:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      material_id:
+                        type: string
+                        format: uuid
+                      counted_quantity:
+                        type: string
+      responses:
+        '201':
+          description: Count created
+  /inventory/stock-counts/{id}/{action}:
+    post:
+      tags:
+      - Inventory
+      summary: Submit, approve or post a stock count
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: action
+        required: true
+        schema:
+          type: string
+          enum:
+          - submit
+          - approve
+          - post
+      responses:
+        '200':
+          description: Updated count
+  /suppliers:
+    get:
+      tags:
+      - Procurement
+      summary: List suppliers
+      responses:
+        '200':
+          description: Suppliers
+    post:
+      tags:
+      - Procurement
+      summary: Create a supplier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - name
+              properties:
+                name:
+                  type: string
+                code:
+                  type: string
+                phone:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                gstin:
+                  type: string
+                payment_terms_days:
+                  type: integer
+      responses:
+        '201':
+          description: Supplier created
+  /suppliers/{id}:
+    parameters:
+    - in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      tags:
+      - Procurement
+      summary: Supplier detail
+      responses:
+        '200':
+          description: Supplier
+    patch:
+      tags:
+      - Procurement
+      summary: Update a supplier
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Updated supplier
+  /purchase-orders:
+    get:
+      tags:
+      - Procurement
+      summary: List purchase orders
+      responses:
+        '200':
+          description: Purchase orders
+    post:
+      tags:
+      - Procurement
+      summary: Create a purchase order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrderInput'
+      responses:
+        '201':
+          description: Purchase order created
+  /purchase-orders/{id}:
+    get:
+      tags:
+      - Procurement
+      summary: Purchase order detail with lines
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Purchase order
+  /purchase-orders/{id}/{action}:
+    post:
+      tags:
+      - Procurement
+      summary: Submit, approve, send or cancel a purchase order
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: action
+        required: true
+        schema:
+          type: string
+          enum:
+          - submit
+          - approve
+          - send
+          - cancel
+      responses:
+        '200':
+          description: Updated purchase order
+  /goods-receipts:
+    get:
+      tags:
+      - Procurement
+      summary: List goods receipts
+      parameters:
+      - in: query
+        name: purchase_order_id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Goods receipts
+    post:
+      tags:
+      - Procurement
+      summary: Create a goods receipt
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GoodsReceiptInput'
+      responses:
+        '201':
+          description: Goods receipt created
+  /goods-receipts/{id}:
+    get:
+      tags:
+      - Procurement
+      summary: Goods receipt detail
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Goods receipt
+  /goods-receipts/{id}/{action}:
+    post:
+      tags:
+      - Procurement
+      summary: Inspect, post or cancel a goods receipt
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: action
+        required: true
+        schema:
+          type: string
+          enum:
+          - inspect
+          - post
+          - cancel
+      responses:
+        '200':
+          description: Updated goods receipt
+  /attachments/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /attachments/{id}
+      responses:
+        '204':
+          description: Success
+  /invitations/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /invitations/{id}
+      responses:
+        '204':
+          description: Success
+  /attachments:
+    get:
+      tags:
+      - Implemented
+      summary: GET /attachments
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /attachments
+      responses:
+        '201':
+          description: Success
+  /attachments/{id}/download:
+    get:
+      tags:
+      - Implemented
+      summary: GET /attachments/{id}/download
+      responses:
+        '200':
+          description: Success
+  /attendance:
+    get:
+      tags:
+      - Implemented
+      summary: GET /attendance
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /attendance
+      responses:
+        '201':
+          description: Success
+  /audit-logs:
+    get:
+      tags:
+      - Implemented
+      summary: GET /audit-logs
+      responses:
+        '200':
+          description: Success
+  /boms/{id}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /boms/{id}
+      responses:
+        '200':
+          description: Success
+  /boms/{id}/requirements:
+    get:
+      tags:
+      - Implemented
+      summary: GET /boms/{id}/requirements
+      responses:
+        '200':
+          description: Success
+  /customer-returns:
+    get:
+      tags:
+      - Implemented
+      summary: GET /customer-returns
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /customer-returns
+      responses:
+        '201':
+          description: Success
+  /defects:
+    get:
+      tags:
+      - Implemented
+      summary: GET /defects
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /defects
+      responses:
+        '201':
+          description: Success
+  /deliveries/{id}/challan:
+    get:
+      tags:
+      - Implemented
+      summary: GET /deliveries/{id}/challan
+      responses:
+        '200':
+          description: Success
+  /exports/{id}/download:
+    get:
+      tags:
+      - Implemented
+      summary: GET /exports/{id}/download
+      responses:
+        '200':
+          description: Success
+  /imports:
+    get:
+      tags:
+      - Implemented
+      summary: GET /imports
+      responses:
+        '200':
+          description: Success
+  /imports/{id}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /imports/{id}
+      responses:
+        '200':
+          description: Success
+  /invitations:
+    get:
+      tags:
+      - Implemented
+      summary: GET /invitations
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /invitations
+      responses:
+        '201':
+          description: Success
+  /invoices/{id}/pdf:
+    get:
+      tags:
+      - Implemented
+      summary: GET /invoices/{id}/pdf
+      responses:
+        '200':
+          description: Success
+  /machines:
+    get:
+      tags:
+      - Implemented
+      summary: GET /machines
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /machines
+      responses:
+        '201':
+          description: Success
+  /machines/{id}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /machines/{id}
+      responses:
+        '200':
+          description: Success
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /machines/{id}
+      responses:
+        '200':
+          description: Success
+  /maintenance-schedules:
+    get:
+      tags:
+      - Implemented
+      summary: GET /maintenance-schedules
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /maintenance-schedules
+      responses:
+        '201':
+          description: Success
+  /maintenance/due:
+    get:
+      tags:
+      - Implemented
+      summary: GET /maintenance/due
+      responses:
+        '200':
+          description: Success
+  /material-categories:
+    get:
+      tags:
+      - Implemented
+      summary: GET /material-categories
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /material-categories
+      responses:
+        '201':
+          description: Success
+  /notification-preferences:
+    get:
+      tags:
+      - Implemented
+      summary: GET /notification-preferences
+      responses:
+        '200':
+          description: Success
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /notification-preferences
+      responses:
+        '200':
+          description: Success
+  /notification-rules:
+    get:
+      tags:
+      - Implemented
+      summary: GET /notification-rules
+      responses:
+        '200':
+          description: Success
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /notification-rules
+      responses:
+        '200':
+          description: Success
+  /notifications:
+    get:
+      tags:
+      - Implemented
+      summary: GET /notifications
+      responses:
+        '200':
+          description: Success
+  /plans:
+    get:
+      tags:
+      - Implemented
+      summary: GET /plans
+      responses:
+        '200':
+          description: Success
+  /platform/tenants:
+    get:
+      tags:
+      - Implemented
+      summary: GET /platform/tenants
+      responses:
+        '200':
+          description: Success
+  /platform/metrics:
+    get:
+      tags:
+      - Implemented
+      summary: GET /platform/metrics
+      responses:
+        '200':
+          description: Success
+  /public/coupons/{code}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /public/coupons/{code}
+      responses:
+        '200':
+          description: Success
+  /platform/coupons:
+    get:
+      tags:
+      - Implemented
+      summary: GET /platform/coupons
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /platform/coupons
+      responses:
+        '201':
+          description: Created
+  /platform/coupons/{id}:
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /platform/coupons/{id}
+      responses:
+        '200':
+          description: Success
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /platform/coupons/{id}
+      responses:
+        '204':
+          description: Success
+  /product-categories:
+    get:
+      tags:
+      - Implemented
+      summary: GET /product-categories
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /product-categories
+      responses:
+        '201':
+          description: Success
+  /production-entries:
+    get:
+      tags:
+      - Implemented
+      summary: GET /production-entries
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /production-entries
+      responses:
+        '201':
+          description: Success
+  /production/daily-summary:
+    get:
+      tags:
+      - Implemented
+      summary: GET /production/daily-summary
+      responses:
+        '200':
+          description: Success
+  /production/routes:
+    get:
+      tags:
+      - Implemented
+      summary: GET /production/routes
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /production/routes
+      responses:
+        '201':
+          description: Success
+  /products/{id}/boms:
+    get:
+      tags:
+      - Implemented
+      summary: GET /products/{id}/boms
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /products/{id}/boms
+      responses:
+        '201':
+          description: Success
+  /qc/inspections:
+    get:
+      tags:
+      - Implemented
+      summary: GET /qc/inspections
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /qc/inspections
+      responses:
+        '201':
+          description: Success
+  /qc/templates:
+    get:
+      tags:
+      - Implemented
+      summary: GET /qc/templates
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /qc/templates
+      responses:
+        '201':
+          description: Success
+  /quotations/{id}/pdf:
+    get:
+      tags:
+      - Implemented
+      summary: GET /quotations/{id}/pdf
+      responses:
+        '200':
+          description: Success
+  /reports/sales-summary:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/sales-summary
+      responses:
+        '200':
+          description: Success
+  /reports/stock-valuation:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/stock-valuation
+      responses:
+        '200':
+          description: Success
+  /rework-orders:
+    get:
+      tags:
+      - Implemented
+      summary: GET /rework-orders
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /rework-orders
+      responses:
+        '201':
+          description: Success
+  /settings/subscription:
+    get:
+      tags:
+      - Implemented
+      summary: GET /settings/subscription
+      responses:
+        '200':
+          description: Success
+  /supplier-bills:
+    get:
+      tags:
+      - Implemented
+      summary: GET /supplier-bills
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /supplier-bills
+      responses:
+        '201':
+          description: Success
+  /supplier-payments:
+    get:
+      tags:
+      - Implemented
+      summary: GET /supplier-payments
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /supplier-payments
+      responses:
+        '201':
+          description: Success
+  /work-orders:
+    get:
+      tags:
+      - Implemented
+      summary: GET /work-orders
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /work-orders
+      responses:
+        '201':
+          description: Success
+  /work-orders/{id}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /work-orders/{id}
+      responses:
+        '200':
+          description: Success
+  /workers:
+    get:
+      tags:
+      - Implemented
+      summary: GET /workers
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /workers
+      responses:
+        '201':
+          description: Success
+  /workers/{id}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /workers/{id}
+      responses:
+        '200':
+          description: Success
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /workers/{id}
+      responses:
+        '200':
+          description: Success
+  /platform/tenants/{id}:
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /platform/tenants/{id}
+      responses:
+        '200':
+          description: Success
+    get:
+      tags:
+      - Implemented
+      summary: GET /platform/tenants/{id}
+      responses:
+        '200':
+          description: Success
+  /auth/forgot-password:
+    post:
+      tags:
+      - Implemented
+      summary: POST /auth/forgot-password
+      responses:
+        '201':
+          description: Success
+  /auth/mfa/disable:
+    post:
+      tags:
+      - Implemented
+      summary: POST /auth/mfa/disable
+      responses:
+        '201':
+          description: Success
+  /auth/mfa/enable:
+    post:
+      tags:
+      - Implemented
+      summary: POST /auth/mfa/enable
+      responses:
+        '201':
+          description: Success
+  /auth/mfa/setup:
+    post:
+      tags:
+      - Implemented
+      summary: POST /auth/mfa/setup
+      responses:
+        '201':
+          description: Success
+  /auth/reset-password:
+    post:
+      tags:
+      - Implemented
+      summary: POST /auth/reset-password
+      responses:
+        '201':
+          description: Success
+  /auth/verify-email:
+    post:
+      tags:
+      - Implemented
+      summary: POST /auth/verify-email
+      responses:
+        '201':
+          description: Success
+  /auth/verify-email/request:
+    post:
+      tags:
+      - Implemented
+      summary: POST /auth/verify-email/request
+      responses:
+        '201':
+          description: Success
+  /boms/{id}/release:
+    post:
+      tags:
+      - Implemented
+      summary: POST /boms/{id}/release
+      responses:
+        '201':
+          description: Success
+  /customer-returns/{id}/{action}:
+    post:
+      tags:
+      - Implemented
+      summary: POST /customer-returns/{id}/{action}
+      responses:
+        '201':
+          description: Success
+  /exports:
+    post:
+      tags:
+      - Implemented
+      summary: POST /exports
+      responses:
+        '201':
+          description: Success
+  /imports/customers:
+    post:
+      tags:
+      - Implemented
+      summary: POST /imports/customers
+      responses:
+        '201':
+          description: Success
+  /imports/{id}/confirm:
+    post:
+      tags:
+      - Implemented
+      summary: POST /imports/{id}/confirm
+      responses:
+        '201':
+          description: Success
+  /inventory/reservations:
+    post:
+      tags:
+      - Implemented
+      summary: POST /inventory/reservations
+      responses:
+        '201':
+          description: Success
+  /inventory/reservations/{id}/release:
+    post:
+      tags:
+      - Implemented
+      summary: POST /inventory/reservations/{id}/release
+      responses:
+        '201':
+          description: Success
+  /invitations/accept:
+    post:
+      tags:
+      - Implemented
+      summary: POST /invitations/accept
+      responses:
+        '201':
+          description: Success
+  /machines/{id}/downtime:
+    post:
+      tags:
+      - Implemented
+      summary: POST /machines/{id}/downtime
+      responses:
+        '201':
+          description: Success
+  /maintenance-records:
+    post:
+      tags:
+      - Implemented
+      summary: POST /maintenance-records
+      responses:
+        '201':
+          description: Success
+  /notifications/read-all:
+    post:
+      tags:
+      - Implemented
+      summary: POST /notifications/read-all
+      responses:
+        '201':
+          description: Success
+  /notifications/{id}/read:
+    post:
+      tags:
+      - Implemented
+      summary: POST /notifications/{id}/read
+      responses:
+        '201':
+          description: Success
+  /rework-orders/{id}/{action}:
+    post:
+      tags:
+      - Implemented
+      summary: POST /rework-orders/{id}/{action}
+      responses:
+        '201':
+          description: Success
+  /settings/subscription/change:
+    post:
+      tags:
+      - Implemented
+      summary: POST /settings/subscription/change
+      responses:
+        '201':
+          description: Success
+  /supplier-bills/{id}/approve:
+    post:
+      tags:
+      - Implemented
+      summary: POST /supplier-bills/{id}/approve
+      responses:
+        '201':
+          description: Success
+  /work-orders/{id}/{action}:
+    post:
+      tags:
+      - Implemented
+      summary: POST /work-orders/{id}/{action}
+      responses:
+        '201':
+          description: Success
+  /production/capacity:
+    get:
+      tags:
+      - Implemented
+      summary: GET /production/capacity
+      responses:
+        '200':
+          description: Success
+  /production/wip-ageing:
+    get:
+      tags:
+      - Implemented
+      summary: GET /production/wip-ageing
+      responses:
+        '200':
+          description: Success
+  /work-centers:
+    get:
+      tags:
+      - Implemented
+      summary: GET /work-centers
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /work-centers
+      responses:
+        '201':
+          description: Success
+  /work-orders/{id}/outsourced-operations:
+    get:
+      tags:
+      - Implemented
+      summary: GET /work-orders/{id}/outsourced-operations
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /work-orders/{id}/outsourced-operations
+      responses:
+        '201':
+          description: Success
+  /work-orders/{id}/stage-handoffs:
+    get:
+      tags:
+      - Implemented
+      summary: GET /work-orders/{id}/stage-handoffs
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /work-orders/{id}/stage-handoffs
+      responses:
+        '201':
+          description: Success
+  /outsourced-operations/{id}/returns:
+    post:
+      tags:
+      - Implemented
+      summary: POST /outsourced-operations/{id}/returns
+      responses:
+        '201':
+          description: Success
+  /payroll/runs:
+    get:
+      tags:
+      - Implemented
+      summary: GET /payroll/runs
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /payroll/runs
+      responses:
+        '201':
+          description: Success
+  /payroll/runs/{id}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /payroll/runs/{id}
+      responses:
+        '200':
+          description: Success
+  /reports/dispatch:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/dispatch
+      responses:
+        '200':
+          description: Success
+  /reports/labour:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/labour
+      responses:
+        '200':
+          description: Success
+  /reports/material-consumption:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/material-consumption
+      responses:
+        '200':
+          description: Success
+  /reports/procurement:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/procurement
+      responses:
+        '200':
+          description: Success
+  /reports/production:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/production
+      responses:
+        '200':
+          description: Success
+  /reports/profitability:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/profitability
+      responses:
+        '200':
+          description: Success
+  /reports/quality:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/quality
+      responses:
+        '200':
+          description: Success
+  /imports/materials:
+    post:
+      tags:
+      - Implemented
+      summary: POST /imports/materials
+      responses:
+        '201':
+          description: Success
+  /imports/opening-stock:
+    post:
+      tags:
+      - Implemented
+      summary: POST /imports/opening-stock
+      responses:
+        '201':
+          description: Success
+  /imports/products:
+    post:
+      tags:
+      - Implemented
+      summary: POST /imports/products
+      responses:
+        '201':
+          description: Success
+  /imports/suppliers:
+    post:
+      tags:
+      - Implemented
+      summary: POST /imports/suppliers
+      responses:
+        '201':
+          description: Success
+  /payroll/runs/{id}/{action}:
+    post:
+      tags:
+      - Implemented
+      summary: POST /payroll/runs/{id}/{action}
+      responses:
+        '201':
+          description: Success
+  /scheduled-exports/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /scheduled-exports/{id}
+      responses:
+        '204':
+          description: Success
+  /scheduled-exports:
+    get:
+      tags:
+      - Implemented
+      summary: GET /scheduled-exports
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /scheduled-exports
+      responses:
+        '201':
+          description: Success
+  /imports/goods-receipts:
+    post:
+      tags:
+      - Implemented
+      summary: POST /imports/goods-receipts
+      responses:
+        '201':
+          description: Success
+  /imports/invoices:
+    post:
+      tags:
+      - Implemented
+      summary: POST /imports/invoices
+      responses:
+        '201':
+          description: Success
+  /imports/orders:
+    post:
+      tags:
+      - Implemented
+      summary: POST /imports/orders
+      responses:
+        '201':
+          description: Success
+  /notification-deliveries:
+    get:
+      tags:
+      - Implemented
+      summary: GET /notification-deliveries
+      responses:
+        '200':
+          description: Success
+  /payroll/runs/{id}/export:
+    get:
+      tags:
+      - Implemented
+      summary: GET /payroll/runs/{id}/export
+      responses:
+        '200':
+          description: Success
+  /notification-deliveries/{id}/retry:
+    post:
+      tags:
+      - Implemented
+      summary: POST /notification-deliveries/{id}/retry
+      responses:
+        '201':
+          description: Success
+  /reports/expenses:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/expenses
+      responses:
+        '200':
+          description: Success
+  /reports/machine-utilisation:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/machine-utilisation
+      responses:
+        '200':
+          description: Success
+  /reports/order-register:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/order-register
+      responses:
+        '200':
+          description: Success
+  /reports/shortage:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/shortage
+      responses:
+        '200':
+          description: Success
+  /reports/stock-ledger:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/stock-ledger
+      responses:
+        '200':
+          description: Success
+  /reports/tax-summary:
+    get:
+      tags:
+      - Implemented
+      summary: GET /reports/tax-summary
+      responses:
+        '200':
+          description: Success
+  /purchase-requisitions:
+    get:
+      tags:
+      - Implemented
+      summary: GET /purchase-requisitions
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /purchase-requisitions
+      responses:
+        '201':
+          description: Success
+  /purchase-requisitions/{id}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /purchase-requisitions/{id}
+      responses:
+        '200':
+          description: Success
+  /purchase-requisitions/{id}/approve:
+    post:
+      tags:
+      - Implemented
+      summary: POST /purchase-requisitions/{id}/approve
+      responses:
+        '201':
+          description: Success
+  /purchase-requisitions/{id}/cancel:
+    post:
+      tags:
+      - Implemented
+      summary: POST /purchase-requisitions/{id}/cancel
+      responses:
+        '201':
+          description: Success
+  /purchase-requisitions/{id}/convert:
+    post:
+      tags:
+      - Implemented
+      summary: POST /purchase-requisitions/{id}/convert
+      responses:
+        '201':
+          description: Success
+  /purchase-requisitions/{id}/reject:
+    post:
+      tags:
+      - Implemented
+      summary: POST /purchase-requisitions/{id}/reject
+      responses:
+        '201':
+          description: Success
+  /purchase-requisitions/{id}/submit:
+    post:
+      tags:
+      - Implemented
+      summary: POST /purchase-requisitions/{id}/submit
+      responses:
+        '201':
+          description: Success
+  /credit-notes:
+    get:
+      tags:
+      - Implemented
+      summary: GET /credit-notes
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /credit-notes
+      responses:
+        '201':
+          description: Success
+  /credit-notes/{id}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /credit-notes/{id}
+      responses:
+        '200':
+          description: Success
+  /credit-notes/{id}/pdf:
+    get:
+      tags:
+      - Implemented
+      summary: GET /credit-notes/{id}/pdf
+      responses:
+        '200':
+          description: Success
+  /credit-notes/{id}/issue:
+    post:
+      tags:
+      - Implemented
+      summary: POST /credit-notes/{id}/issue
+      responses:
+        '201':
+          description: Success
+  /credit-notes/{id}/void:
+    post:
+      tags:
+      - Implemented
+      summary: POST /credit-notes/{id}/void
+      responses:
+        '201':
+          description: Success
+  /customers/{id}/prices/{priceID}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /customers/{id}/prices/{priceID}
+      responses:
+        '204':
+          description: Success
+  /customers/{id}/prices:
+    get:
+      tags:
+      - Implemented
+      summary: GET /customers/{id}/prices
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /customers/{id}/prices
+      responses:
+        '201':
+          description: Success
+  /customers/{id}/statement:
+    get:
+      tags:
+      - Implemented
+      summary: GET /customers/{id}/statement
+      responses:
+        '200':
+          description: Success
+  /customers/{id}/statement/pdf:
+    get:
+      tags:
+      - Implemented
+      summary: GET /customers/{id}/statement/pdf
+      responses:
+        '200':
+          description: Success
+  /customers/{id}/archive:
+    post:
+      tags:
+      - Implemented
+      summary: POST /customers/{id}/archive
+      responses:
+        '201':
+          description: Success
+  /customers/{id}/merge:
+    post:
+      tags:
+      - Implemented
+      summary: POST /customers/{id}/merge
+      responses:
+        '201':
+          description: Success
+  /customers/{id}/unarchive:
+    post:
+      tags:
+      - Implemented
+      summary: POST /customers/{id}/unarchive
+      responses:
+        '201':
+          description: Success
+  /members/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /members/{id}
+      responses:
+        '204':
+          description: Success
+  /roles/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /roles/{id}
+      responses:
+        '204':
+          description: Success
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /roles/{id}
+      responses:
+        '200':
+          description: Success
+  /members:
+    get:
+      tags:
+      - Implemented
+      summary: GET /members
+      responses:
+        '200':
+          description: Success
+  /permissions:
+    get:
+      tags:
+      - Implemented
+      summary: GET /permissions
+      responses:
+        '200':
+          description: Success
+  /roles:
+    get:
+      tags:
+      - Implemented
+      summary: GET /roles
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /roles
+      responses:
+        '201':
+          description: Success
+  /members/{id}/activate:
+    post:
+      tags:
+      - Implemented
+      summary: POST /members/{id}/activate
+      responses:
+        '201':
+          description: Success
+  /members/{id}/roles:
+    post:
+      tags:
+      - Implemented
+      summary: POST /members/{id}/roles
+      responses:
+        '201':
+          description: Success
+  /members/{id}/suspend:
+    post:
+      tags:
+      - Implemented
+      summary: POST /members/{id}/suspend
+      responses:
+        '201':
+          description: Success
+  /work-centers/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /work-centers/{id}
+      responses:
+        '204':
+          description: Success
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /work-centers/{id}
+      responses:
+        '200':
+          description: Success
+  /settings/numbering:
+    get:
+      tags:
+      - Implemented
+      summary: GET /settings/numbering
+      responses:
+        '200':
+          description: Success
+  /settings/preferences:
+    get:
+      tags:
+      - Implemented
+      summary: GET /settings/preferences
+      responses:
+        '200':
+          description: Success
+    put:
+      tags:
+      - Implemented
+      summary: PUT /settings/preferences
+      responses:
+        '200':
+          description: Success
+  /settings/numbering/{documentType}:
+    put:
+      tags:
+      - Implemented
+      summary: PUT /settings/numbering/{documentType}
+      responses:
+        '200':
+          description: Success
+  /public/tenants/{slug}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /public/tenants/{slug}
+      responses:
+        '200':
+          description: Success
+  /public/portal/login:
+    post:
+      tags:
+      - Storefront
+      summary: Sign in to the central buyer portal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                password:
+                  type: string
+      responses:
+        '200':
+          description: Signed in
+        '401':
+          description: Invalid credentials
+  /public/portal/logout:
+    post:
+      tags:
+      - Storefront
+      summary: Sign out of the central buyer portal
+      responses:
+        '200':
+          description: Signed out
+  /public/portal:
+    get:
+      tags:
+      - Storefront
+      summary: Read the signed-in portal account and its suppliers
+      responses:
+        '200':
+          description: Portal summary
+        '401':
+          description: Not signed in
+  /public/portal/orders:
+    get:
+      tags:
+      - Storefront
+      summary: Combined orders across the signed-in buyer's suppliers
+      responses:
+        '200':
+          description: Portal orders
+        '401':
+          description: Not signed in
+  /public/storefront/{slug}:
+    get:
+      tags:
+      - Storefront
+      summary: Read a public storefront and its catalogue
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Public storefront
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/PublicStorefront'
+        '404':
+          description: Storefront not found or not published
+  /public/storefront/{slug}/logo:
+    get:
+      tags:
+      - Storefront
+      summary: Public storefront logo
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Logo image
+        '404':
+          description: No logo
+  /public/storefront/{slug}/media/{id}:
+    get:
+      tags:
+      - Storefront
+      summary: Image referenced by a public storefront
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Image
+        '404':
+          description: Image not found or not part of this storefront
+  /public/storefront/{slug}/account/register:
+    post:
+      tags:
+      - Storefront
+      summary: Create a buyer account
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name:
+                  type: string
+                email:
+                  type: string
+                password:
+                  type: string
+                phone:
+                  type: string
+                company:
+                  type: string
+      responses:
+        '201':
+          description: Buyer account created
+        '409':
+          description: Account already exists
+  /public/storefront/{slug}/account/login:
+    post:
+      tags:
+      - Storefront
+      summary: Sign in to a buyer account
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                password:
+                  type: string
+      responses:
+        '200':
+          description: Signed in
+        '401':
+          description: Invalid credentials
+  /public/storefront/{slug}/account/logout:
+    post:
+      tags:
+      - Storefront
+      summary: Sign out of a buyer account
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Signed out
+  /public/storefront/{slug}/account:
+    get:
+      tags:
+      - Storefront
+      summary: Read the signed-in buyer account
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Buyer account
+        '401':
+          description: Not signed in
+    patch:
+      tags:
+      - Storefront
+      summary: Update buyer profile name and phone
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [display_name]
+              properties:
+                display_name:
+                  type: string
+                phone:
+                  type: string
+      responses:
+        '200':
+          description: Updated account
+        '401':
+          description: Not signed in
+    delete:
+      tags:
+      - Storefront
+      summary: Delete the buyer account while retaining order history
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Account deleted
+        '401':
+          description: Not signed in
+  /public/storefront/{slug}/account/orders:
+    get:
+      tags:
+      - Storefront
+      summary: List the signed-in buyer's previous orders
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Buyer orders
+        '401':
+          description: Not signed in
+  /public/storefront/{slug}/account/orders/{orderID}:
+    get:
+      tags:
+      - Storefront
+      summary: Read one of the signed-in buyer's orders
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Buyer order with lines
+        '401':
+          description: Not signed in
+        '404':
+          description: Order not found for this buyer
+  /public/storefront/{slug}/orders:
+    post:
+      tags:
+      - Storefront
+      summary: Place an order from a public storefront
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StorefrontOrderInput'
+      responses:
+        '201':
+          description: Order created as a draft
+        '404':
+          description: Storefront not found or ordering disabled
+        '422':
+          description: Validation error
+  /settings/shifts:
+    get:
+      tags:
+      - Implemented
+      summary: GET /settings/shifts
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /settings/shifts
+      responses:
+        '201':
+          description: Created
+  /settings/shifts/{id}:
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /settings/shifts/{id}
+      responses:
+        '200':
+          description: Success
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /settings/shifts/{id}
+      responses:
+        '204':
+          description: Success
+  /settings/working-hours:
+    get:
+      tags:
+      - Implemented
+      summary: GET /settings/working-hours
+      responses:
+        '200':
+          description: Success
+    put:
+      tags:
+      - Implemented
+      summary: PUT /settings/working-hours
+      responses:
+        '200':
+          description: Success
+  /settings/holidays:
+    get:
+      tags:
+      - Implemented
+      summary: GET /settings/holidays
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /settings/holidays
+      responses:
+        '201':
+          description: Created
+  /settings/holidays/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /settings/holidays/{id}
+      responses:
+        '204':
+          description: Success
+  /settings/leave-types:
+    get:
+      tags:
+      - Implemented
+      summary: GET /settings/leave-types
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /settings/leave-types
+      responses:
+        '201':
+          description: Created
+  /settings/leave-types/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /settings/leave-types/{id}
+      responses:
+        '204':
+          description: Success
+  /settings/worker-leaves:
+    get:
+      tags:
+      - Implemented
+      summary: GET /settings/worker-leaves
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /settings/worker-leaves
+      responses:
+        '201':
+          description: Created
+  /settings/worker-leaves/{id}:
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /settings/worker-leaves/{id}
+      responses:
+        '200':
+          description: Success
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /settings/worker-leaves/{id}
+      responses:
+        '204':
+          description: Success
+  /settings/integrations:
+    get:
+      tags:
+      - Implemented
+      summary: GET /settings/integrations
+      responses:
+        '200':
+          description: Success
+  /settings/integrations/{category}/{provider}:
+    put:
+      tags:
+      - Implemented
+      summary: PUT /settings/integrations/{category}/{provider}
+      responses:
+        '200':
+          description: Success
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /settings/integrations/{category}/{provider}
+      responses:
+        '204':
+          description: Success
+  /settings/integrations/{category}/{provider}/test:
+    post:
+      tags:
+      - Implemented
+      summary: POST /settings/integrations/{category}/{provider}/test
+      responses:
+        '200':
+          description: Success
+  /settings/integrations/calendar/google_calendar/sync:
+    post:
+      tags:
+      - Implemented
+      summary: POST /settings/integrations/calendar/google_calendar/sync
+      responses:
+        '200':
+          description: Success
+  /calendar/feed/{file}:
+    get:
+      tags:
+      - Implemented
+      summary: GET /calendar/feed/{file}
+      responses:
+        '200':
+          description: Success
+  /invoices/{id}/payment-link:
+    post:
+      tags:
+      - Implemented
+      summary: POST /invoices/{id}/payment-link
+      responses:
+        '201':
+          description: Created
+  /webhooks/payments/{provider}:
+    post:
+      tags:
+      - Implemented
+      summary: POST /webhooks/payments/{provider}
+      responses:
+        '200':
+          description: Success
+  /settings/api-keys:
+    get:
+      tags:
+      - Implemented
+      summary: GET /settings/api-keys
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /settings/api-keys
+      responses:
+        '201':
+          description: Created
+  /settings/api-keys/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /settings/api-keys/{id}
+      responses:
+        '204':
+          description: Success
+  /mcp:
+    post:
+      tags:
+      - Implemented
+      summary: POST /mcp
+      responses:
+        '200':
+          description: Success
+  /production/routes/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /production/routes/{id}
+      responses:
+        '204':
+          description: Success
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /production/routes/{id}
+      responses:
+        '200':
+          description: Success
+  /platform/plans:
+    get:
+      tags:
+      - Implemented
+      summary: GET /platform/plans
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /platform/plans
+      responses:
+        '201':
+          description: Success
+  /platform/plans/{code}:
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /platform/plans/{code}
+      responses:
+        '200':
+          description: Success
+  /platform/plans/{code}/entitlements/{feature}:
+    put:
+      tags:
+      - Implemented
+      summary: PUT /platform/plans/{code}/entitlements/{feature}
+      responses:
+        '200':
+          description: Success
+  /variants/{id}:
+    delete:
+      tags:
+      - Implemented
+      summary: DELETE /variants/{id}
+      responses:
+        '204':
+          description: Success
+    patch:
+      tags:
+      - Implemented
+      summary: PATCH /variants/{id}
+      responses:
+        '200':
+          description: Success
+  /orders/{id}/revisions:
+    get:
+      tags:
+      - Implemented
+      summary: GET /orders/{id}/revisions
+      responses:
+        '200':
+          description: Success
+  /orders/{id}/timeline:
+    get:
+      tags:
+      - Implemented
+      summary: GET /orders/{id}/timeline
+      responses:
+        '200':
+          description: Success
+  /products/{id}/variants:
+    get:
+      tags:
+      - Implemented
+      summary: GET /products/{id}/variants
+      responses:
+        '200':
+          description: Success
+    post:
+      tags:
+      - Implemented
+      summary: POST /products/{id}/variants
+      responses:
+        '201':
+          description: Success
+  /orders/{id}/revise:
+    post:
+      tags:
+      - Implemented
+      summary: POST /orders/{id}/revise
+      responses:
+        '201':
+          description: Success
+  /suppliers/{id}/history:
+    get:
+      tags:
+      - Implemented
+      summary: GET /suppliers/{id}/history
+      responses:
+        '200':
+          description: Success
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: stitchos_session
+  security:
+  - bearerAuth: []
+  - sessionCookie: []
+  schemas:
+    MovementInput:
+      type: object
+      required:
+      - material_id
+      - quantity
+      properties:
+        material_id:
+          type: string
+          format: uuid
+        location_id:
+          type: string
+          format: uuid
+        from_location_id:
+          type: string
+          format: uuid
+        to_location_id:
+          type: string
+          format: uuid
+        quantity:
+          type: string
+        unit_id:
+          type: string
+          format: uuid
+        unit_cost:
+          type: string
+        lot_number:
+          type: string
+        transaction_date:
+          type: string
+          format: date
+        reason_code:
+          type: string
+        notes:
+          type: string
+    PurchaseOrderInput:
+      type: object
+      required:
+      - supplier_id
+      - order_date
+      - expected_date
+      - lines
+      properties:
+        supplier_id:
+          type: string
+          format: uuid
+        order_date:
+          type: string
+          format: date
+        expected_date:
+          type: string
+          format: date
+        notes:
+          type: string
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              material_id:
+                type: string
+                format: uuid
+              description:
+                type: string
+              quantity:
+                type: string
+              unit_id:
+                type: string
+                format: uuid
+              unit_rate:
+                type: string
+              tax_rate:
+                type: string
+    GoodsReceiptInput:
+      type: object
+      required:
+      - purchase_order_id
+      - received_date
+      - lines
+      properties:
+        purchase_order_id:
+          type: string
+          format: uuid
+        received_date:
+          type: string
+          format: date
+        supplier_invoice_ref:
+          type: string
+        challan_ref:
+          type: string
+        notes:
+          type: string
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              purchase_order_line_id:
+                type: string
+                format: uuid
+              received_quantity:
+                type: string
+              accepted_quantity:
+                type: string
+              rejected_quantity:
+                type: string
+              location_id:
+                type: string
+                format: uuid
+              lot_number:
+                type: string
+              unit_cost:
+                type: string
+    QuotationInput:
+      type: object
+      required:
+      - customer_id
+      - quote_date
+      - valid_until
+      - lines
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+        quote_date:
+          type: string
+          format: date
+        valid_until:
+          type: string
+          format: date
+        notes:
+          type: string
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              description:
+                type: string
+              quantity:
+                type: string
+              unit:
+                type: string
+              unit_rate:
+                type: string
+              tax_rate:
+                type: string
+    Quotation:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        quote_number:
+          type: string
+        customer_id:
+          type: string
+          format: uuid
+        customer_name:
+          type: string
+        quote_date:
+          type: string
+          format: date
+        valid_until:
+          type: string
+          format: date
+        status:
+          type: string
+        display_status:
+          type: string
+        subtotal:
+          type: string
+        tax_total:
+          type: string
+        grand_total:
+          type: string
+        converted_order_id:
+          type: string
+          format: uuid
+        converted_order_number:
+          type: string
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              description:
+                type: string
+              quantity:
+                type: string
+              unit:
+                type: string
+              unit_rate:
+                type: string
+              tax_rate:
+                type: string
+              line_total:
+                type: string
+    ExpenseInput:
+      type: object
+      required:
+      - expense_date
+      - category
+      - description
+      - amount
+      properties:
+        expense_date:
+          type: string
+          format: date
+        category:
+          type: string
+        vendor:
+          type: string
+        description:
+          type: string
+        amount:
+          type: string
+        tax_amount:
+          type: string
+        payment_method:
+          type: string
+          enum:
+          - cash
+          - upi
+          - bank_transfer
+          - cheque
+          - card
+          - other
+        reference:
+          type: string
+        notes:
+          type: string
+    Expense:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        expense_number:
+          type: string
+        expense_date:
+          type: string
+          format: date
+        category:
+          type: string
+        vendor:
+          type: string
+        description:
+          type: string
+        amount:
+          type: string
+        tax_amount:
+          type: string
+        total:
+          type: string
+        payment_method:
+          type: string
+        status:
+          type: string
+    AgingReport:
+      type: object
+      properties:
+        as_of:
+          type: string
+          format: date
+        buckets:
+          type: object
+          properties:
+            current:
+              type: string
+            days_1_30:
+              type: string
+            days_31_60:
+              type: string
+            days_61_90:
+              type: string
+            over_90:
+              type: string
+            total:
+              type: string
+        customers:
+          type: array
+          items:
+            type: object
+            properties:
+              customer_id:
+                type: string
+                format: uuid
+              customer_name:
+                type: string
+              invoices:
+                type: integer
+              current:
+                type: string
+              days_1_30:
+                type: string
+              days_31_60:
+                type: string
+              days_61_90:
+                type: string
+              over_90:
+                type: string
+              total:
+                type: string
+    DashboardSummary:
+      type: object
+      properties:
+        customers:
+          type: integer
+        open_orders:
+          type: integer
+        overdue_orders:
+          type: integer
+        due_soon_orders:
+          type: integer
+        open_invoices:
+          type: integer
+        overdue_invoices:
+          type: integer
+        outstanding:
+          type: string
+        received_this_month:
+          type: string
+        invoiced_this_month:
+          type: string
+        pipeline_value:
+          type: string
+        sales_by_day:
+          type: array
+          items:
+            type: object
+            properties:
+              date:
+                type: string
+                format: date
+              net_sales:
+                type: string
+              invoices:
+                type: integer
+              customers:
+                type: integer
+        sales_by_status:
+          type: array
+          items:
+            type: object
+            properties:
+              status:
+                type: string
+              value:
+                type: string
+              orders:
+                type: integer
+        insights:
+          type: object
+          properties:
+            last_month_invoiced:
+              type: string
+            revenue_growth_percent:
+              type: number
+            average_order_value:
+              type: string
+            orders_last_90_days:
+              type: integer
+            deliveries_last_90_days:
+              type: integer
+            on_time_delivery_percent:
+              type: number
+            collection_rate_percent:
+              type: number
+            invoiced_last_90_days:
+              type: string
+            received_last_90_days:
+              type: string
+            days_sales_outstanding:
+              type: integer
+            repeat_customer_percent:
+              type: number
+            invoiced_customers_last_90_days:
+              type: integer
+            reject_rate_percent:
+              type: number
+            production_input_last_30_days:
+              type: string
+            overdue_amount:
+              type: string
+            top_customers:
+              type: array
+              items:
+                type: object
+                properties:
+                  customer_id:
+                    type: string
+                    format: uuid
+                  name:
+                    type: string
+                  revenue:
+                    type: string
+                  invoices:
+                    type: integer
+            receivables_aging:
+              type: array
+              items:
+                type: object
+                properties:
+                  bucket:
+                    type: string
+                    enum: [current, 1-15, 16-30, 31-60, 60+]
+                  amount:
+                    type: string
+                  invoices:
+                    type: integer
+    StorefrontSettings:
+      type: object
+      required:
+      - headline
+      properties:
+        enabled:
+          type: boolean
+        ordering_enabled:
+          type: boolean
+        headline:
+          type: string
+          maxLength: 160
+        subheadline:
+          type: string
+          maxLength: 300
+        about:
+          type: string
+          maxLength: 2000
+        contact_email:
+          type: string
+        contact_phone:
+          type: string
+        footer_note:
+          type: string
+        accent_color:
+          type: string
+        background_color:
+          type: string
+        surface_color:
+          type: string
+        text_color:
+          type: string
+        font_family:
+          type: string
+          enum: [system, serif, rounded, mono]
+        corner_radius:
+          type: integer
+          minimum: 0
+          maximum: 32
+        min_order_value:
+          type: string
+        lead_time_days:
+          type: integer
+          minimum: 0
+          maximum: 365
+        sections:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              body:
+                type: string
+        logo_attachment_id:
+          type: string
+          format: uuid
+        hero_attachment_id:
+          type: string
+          format: uuid
+        gallery:
+          type: array
+          maxItems: 8
+          items:
+            type: string
+            format: uuid
+    StorefrontAdmin:
+      type: object
+      properties:
+        slug:
+          type: string
+        storefront_path:
+          type: string
+        business_name:
+          type: string
+        settings:
+          $ref: '#/components/schemas/StorefrontSettings'
+    PublicStorefront:
+      type: object
+      properties:
+        slug:
+          type: string
+        business_name:
+          type: string
+        currency:
+          type: string
+        logo_url:
+          type: string
+        hero_url:
+          type: string
+        gallery:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              url:
+                type: string
+        settings:
+          $ref: '#/components/schemas/StorefrontSettings'
+        products:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              sku:
+                type: string
+              name:
+                type: string
+              description:
+                type: string
+              unit:
+                type: string
+              price:
+                type: string
+              tax_rate:
+                type: string
+    StorefrontOrderInput:
+      type: object
+      required:
+      - customer
+      - lines
+      properties:
+        customer:
+          type: object
+          required:
+          - name
+          properties:
+            name:
+              type: string
+            email:
+              type: string
+            phone:
+              type: string
+            company:
+              type: string
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 30
+          items:
+            type: object
+            required:
+            - product_id
+            - quantity
+            properties:
+              product_id:
+                type: string
+                format: uuid
+              quantity:
+                type: string
+        notes:
+          type: string
+        requested_date:
+          type: string
+          format: date
+    SalesOrderInput:
+      type: object
+      required:
+      - customer_id
+      - received_date
+      - promised_delivery_date
+      - lines
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+        received_date:
+          type: string
+          format: date
+        promised_delivery_date:
+          type: string
+          format: date
+        priority:
+          type: string
+          enum:
+          - low
+          - normal
+          - high
+          - urgent
+        notes:
+          type: string
+        lines:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required:
+            - description
+            - quantity
+            - unit_rate
+            properties:
+              description:
+                type: string
+              quantity:
+                type: string
+              unit:
+                type: string
+              unit_rate:
+                type: string
+              tax_rate:
+                type: string
+    SalesOrder:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        order_number:
+          type: string
+        customer_id:
+          type: string
+          format: uuid
+        customer_name:
+          type: string
+        received_date:
+          type: string
+          format: date
+        promised_delivery_date:
+          type: string
+          format: date
+        status:
+          type: string
+        priority:
+          type: string
+        currency:
+          type: string
+        subtotal:
+          type: string
+        tax_total:
+          type: string
+        grand_total:
+          type: string
+        gsm:
+          type: string
+        loop_length:
+          type: string
+        texture:
+          type: string
+        mill_name:
+          type: string
+        yarn_thickness_counts:
+          type: string
+        yarn_bag_count:
+          type: integer
+        error_rate:
+          type: string
+        roll_weight:
+          type: string
+        version:
+          type: integer
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderLine'
+    OrderLine:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        description:
+          type: string
+        quantity:
+          type: string
+        unit:
+          type: string
+        unit_rate:
+          type: string
+        tax_rate:
+          type: string
+        line_total:
+          type: string
+        delivered_quantity:
+          type: string
+    CalendarEvent:
+      type: object
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum:
+          - order_received
+          - delivery_due
+          - delivery
+        date:
+          type: string
+          format: date
+        title:
+          type: string
+        order_id:
+          type: string
+          format: uuid
+        order_number:
+          type: string
+        customer_name:
+          type: string
+        status:
+          type: string
+        amount:
+          type: string
+        overdue:
+          type: boolean
+    DeliveryInput:
+      type: object
+      required:
+      - order_id
+      - delivery_date
+      - lines
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        delivery_date:
+          type: string
+          format: date
+        carrier:
+          type: string
+        tracking_number:
+          type: string
+        notes:
+          type: string
+        lines:
+          type: array
+          items:
+            type: object
+            required:
+            - order_line_id
+            - quantity
+            properties:
+              order_line_id:
+                type: string
+                format: uuid
+              quantity:
+                type: string
+    Delivery:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        delivery_number:
+          type: string
+        order_id:
+          type: string
+          format: uuid
+        order_number:
+          type: string
+        customer_name:
+          type: string
+        delivery_date:
+          type: string
+          format: date
+        status:
+          type: string
+        carrier:
+          type: string
+        tracking_number:
+          type: string
+    InvoiceInput:
+      type: object
+      required:
+      - customer_id
+      - invoice_date
+      - due_date
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        invoice_date:
+          type: string
+          format: date
+        due_date:
+          type: string
+          format: date
+        notes:
+          type: string
+        terms:
+          type: string
+        lines:
+          type: array
+          items:
+            type: object
+            properties:
+              description:
+                type: string
+              hsn_code:
+                type: string
+              quantity:
+                type: string
+              unit:
+                type: string
+              unit_rate:
+                type: string
+              tax_rate:
+                type: string
+    Invoice:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        invoice_number:
+          type: string
+        customer_id:
+          type: string
+          format: uuid
+        customer_name:
+          type: string
+        order_id:
+          type: string
+          format: uuid
+        invoice_date:
+          type: string
+          format: date
+        due_date:
+          type: string
+          format: date
+        status:
+          type: string
+        display_status:
+          type: string
+        subtotal:
+          type: string
+        tax_total:
+          type: string
+        round_off:
+          type: string
+        grand_total:
+          type: string
+        amount_paid:
+          type: string
+        outstanding:
+          type: string
+        amount_in_words:
+          type: string
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceLine'
+    InvoiceLine:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        description:
+          type: string
+        hsn_code:
+          type: string
+        quantity:
+          type: string
+        unit:
+          type: string
+        unit_rate:
+          type: string
+        tax_rate:
+          type: string
+        taxable_amount:
+          type: string
+        tax_amount:
+          type: string
+        line_total:
+          type: string
+    ReceiptInput:
+      type: object
+      required:
+      - customer_id
+      - receipt_date
+      - amount
+      properties:
+        customer_id:
+          type: string
+          format: uuid
+        receipt_date:
+          type: string
+          format: date
+        amount:
+          type: string
+        method:
+          type: string
+          enum:
+          - cash
+          - upi
+          - bank_transfer
+          - cheque
+          - card
+          - other
+        reference:
+          type: string
+        notes:
+          type: string
+        allocations:
+          type: array
+          items:
+            type: object
+            required:
+            - invoice_id
+            - amount
+            properties:
+              invoice_id:
+                type: string
+                format: uuid
+              amount:
+                type: string
+    Receipt:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        receipt_number:
+          type: string
+        customer_id:
+          type: string
+          format: uuid
+        customer_name:
+          type: string
+        receipt_date:
+          type: string
+          format: date
+        amount:
+          type: string
+        allocated:
+          type: string
+        unallocated:
+          type: string
+        method:
+          type: string
+        status:
+          type: string
+        allocations:
+          type: array
+          items:
+            type: object
+            properties:
+              invoice_id:
+                type: string
+                format: uuid
+              invoice_number:
+                type: string
+              amount:
+                type: string
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        phone:
+          type:
+          - string
+          - 'null'
+        avatar_url:
+          type:
+          - string
+          - 'null'
+        email_verified:
+          type: boolean
+    Tenant:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        display_name:
+          type: string
+        status:
+          type: string
+        currency:
+          type: string
+        timezone:
+          type: string
+        onboarded:
+          type: boolean
+    Membership:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        tenant_slug:
+          type: string
+        tenant_name:
+          type: string
+        status:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+    AuthResponse:
+      type: object
+      properties:
+        session_token:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/User'
+        active_tenant:
+          $ref: '#/components/schemas/Tenant'
+        membership:
+          $ref: '#/components/schemas/Membership'
+        memberships:
+          type: array
+          items:
+            $ref: '#/components/schemas/Membership'
+        permissions:
+          type: array
+          items:
+            type: string
+    Me:
+      type: object
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        active_tenant:
+          $ref: '#/components/schemas/Tenant'
+        membership:
+          $ref: '#/components/schemas/Membership'
+        memberships:
+          type: array
+          items:
+            $ref: '#/components/schemas/Membership'
+        permissions:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+    OnboardingStatus:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+          - not_started
+          - in_progress
+          - completed
+        steps:
+          type: object
+          additionalProperties:
+            type: boolean
+        checklist:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+              label:
+                type: string
+              required:
+                type: boolean
+              complete:
+                type: boolean
+        completion_percent:
+          type: integer
+        business_profile:
+          type:
+          - string
+          - 'null'
+        locations_count:
+          type: integer
+        completed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+    BusinessProfileInput:
+      type: object
+      required:
+      - business_name
+      properties:
+        business_name:
+          type: string
+        legal_name:
+          type: string
+        business_type:
+          type: string
+          enum:
+          - manufacturing
+          - job_work
+          - trading
+          - mixed
+        phone:
+          type: string
+        email:
+          type: string
+          format: email
+        website:
+          type: string
+        gstin:
+          type: string
+          pattern: ^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$
+        pan:
+          type: string
+          pattern: ^[A-Z]{5}[0-9]{4}[A-Z]$
+        invoice_footer:
+          type: string
+        address:
+          type: object
+          properties:
+            line1:
+              type: string
+            line2:
+              type: string
+            city:
+              type: string
+            state:
+              type: string
+            postal_code:
+              type: string
+            country:
+              type: string
+        bank_details:
+          type: object
+          additionalProperties:
+            type: string
+        logo_attachment_id:
+          type: string
+          format: uuid
+          description: Attachment id uploaded with entity_type tenant_logo. Used on invoice PDFs.
+    Customer:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        customer_type:
+          type: string
+          enum:
+          - business
+          - person
+        phone:
+          type:
+          - string
+          - 'null'
+        email:
+          type:
+          - string
+          - 'null'
+          format: email
+        gstin:
+          type:
+          - string
+          - 'null'
+        gst_applicable:
+          type: boolean
+          description: When false, invoices and credit notes for the customer are billed without GST.
+        status:
+          type: string
+          enum:
+          - active
+          - inactive
+        credit_limit:
+          type:
+          - string
+          - 'null'
+          description: Decimal string
+        payment_terms_days:
+          type: integer
+        default_currency:
+          type: string
+        notes:
+          type:
+          - string
+          - 'null'
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CustomerInput:
+      type: object
+      required:
+      - name
+      properties:
+        code:
+          type: string
+          description: Generated when omitted
+        name:
+          type: string
+        customer_type:
+          type: string
+          enum:
+          - business
+          - person
+        phone:
+          type: string
+        email:
+          type: string
+          format: email
+        gstin:
+          type: string
+        gst_applicable:
+          type: boolean
+          description: Defaults to true. When false, billing documents are created without GST.
+        status:
+          type: string
+          enum:
+          - active
+          - inactive
+        credit_limit:
+          type: string
+          description: Non-negative decimal string
+        payment_terms_days:
+          type: integer
+          minimum: 0
+          maximum: 3650
+        notes:
+          type: string
+    CustomerUpdate:
+      type: object
+      description: Partial update. Supply `version` (or If-Match) for conflict detection.
+      properties:
+        name:
+          type: string
+        customer_type:
+          type: string
+          enum:
+          - business
+          - person
+        phone:
+          type: string
+        email:
+          type: string
+          format: email
+        gstin:
+          type: string
+        gst_applicable:
+          type: boolean
+          description: When false, billing documents are created without GST.
+        status:
+          type: string
+          enum:
+          - active
+          - inactive
+        credit_limit:
+          type: string
+        payment_terms_days:
+          type: integer
+        notes:
+          type: string
+        version:
+          type: integer
+    DuplicateWarning:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        name:
+          type: string
+        matched_on:
+          type: string
+          enum:
+          - name
+          - phone
+          - gstin
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  field:
+                    type: string
+                  code:
+                    type: string
+                  message:
+                    type: string
+            correlation_id:
+              type: string
+  responses:
+    Unauthorized:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Missing permission
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Not found or outside the tenant
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: State or version conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Validation:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: Dependency unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Too many attempts
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

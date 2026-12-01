@@ -1,0 +1,481 @@
+import { CSSProperties, FormEvent, useEffect, useState } from "react";
+import { ApiError, CustomerAccount, PublicStorefront, PublicStorefrontProduct, StorefrontOrderResult, storefrontApi } from "./api";
+import { CustomerPortal } from "./CustomerPortal";
+import { formatMoney, todayISO } from "./format";
+import { sewioMark } from "./assets";
+import { siteURL } from "./host";
+
+type Props = { slug: string };
+
+const fontStacks: Record<string, string> = {
+  system: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif',
+  serif: 'ui-serif, Georgia, "Times New Roman", serif',
+  rounded: 'ui-rounded, "SF Pro Rounded", "Avenir Next", "Nunito", sans-serif',
+  mono: 'ui-monospace, "SF Mono", Menlo, monospace',
+};
+
+type CartLine = { product: PublicStorefrontProduct; quantity: number };
+
+export function Storefront({ slug }: Props) {
+  const [store, setStore] = useState<PublicStorefront | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [cart, setCart] = useState<Record<string, number>>({});
+  const [form, setForm] = useState({ name: "", company: "", email: "", phone: "", requested_date: "", notes: "" });
+  const [placing, setPlacing] = useState(false);
+  const [placed, setPlaced] = useState<StorefrontOrderResult | null>(null);
+  const [account, setAccount] = useState<CustomerAccount | null>(null);
+  const [portalOpen, setPortalOpen] = useState(false);
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slug]);
+
+  useEffect(() => {
+    if (!account) return;
+    setForm((current) => ({
+      ...current,
+      name: current.name || account.display_name,
+      email: current.email || account.email,
+      phone: current.phone || account.phone,
+      company: current.company || (account.customer_name !== account.display_name ? account.customer_name : ""),
+    }));
+  }, [account?.id]);
+
+  async function load() {
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await storefrontApi.public(slug);
+      setStore(result.data);
+      document.title = `${result.data.business_name} · Order online`;
+      storefrontApi.account(slug)
+        .then((current) => setAccount(current.data))
+        .catch(() => setAccount(null));
+    } catch (err) {
+      setError(err instanceof ApiError && err.status === 404
+        ? "This supplier's order page is not available."
+        : err instanceof ApiError ? err.message : "Could not open the order page.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (loading) {
+    return <div className="sf-shell sf-simple"><p className="sf-loading">Opening the order page…</p></div>;
+  }
+
+  if (error || !store) {
+    return (
+      <div className="sf-shell sf-simple">
+        <div className="sf-empty-card">
+          <h1>Order page unavailable</h1>
+          <p>{error ?? "This supplier has not published an order page yet."}</p>
+          <a className="sf-button" href="/">Open order portal</a>
+        </div>
+      </div>
+    );
+  }
+
+  const settings = store.settings;
+  const theme: CSSProperties = {
+    "--sf-accent": settings.accent_color,
+    "--sf-bg": settings.background_color,
+    "--sf-surface": settings.surface_color,
+    "--sf-text": settings.text_color,
+    "--sf-radius": `${settings.corner_radius}px`,
+    "--sf-font": fontStacks[settings.font_family] ?? fontStacks.system,
+  } as CSSProperties;
+
+  const lines: CartLine[] = Object.entries(cart)
+    .map(([id, quantity]) => {
+      const product = store.products.find((item) => item.id === id);
+      return product ? { product, quantity } : null;
+    })
+    .filter((line): line is CartLine => Boolean(line) && line!.quantity > 0);
+
+  const subtotal = lines.reduce((sum, line) => sum + Number(line.product.price) * line.quantity, 0);
+  const tax = lines.reduce((sum, line) => sum + Number(line.product.price) * line.quantity * Number(line.product.tax_rate) / 100, 0);
+  const grandTotal = subtotal + tax;
+  const minOrder = Number(settings.min_order_value) || 0;
+  const belowMinimum = minOrder > 0 && grandTotal > 0 && grandTotal < minOrder;
+  const canOrder = settings.ordering_enabled && store.products.length > 0;
+
+  function add(product: PublicStorefrontProduct) {
+    setCart((current) => ({ ...current, [product.id]: (current[product.id] ?? 0) + 1 }));
+  }
+
+  function setQuantity(productID: string, quantity: number) {
+    setCart((current) => {
+      const next = { ...current };
+      if (quantity <= 0) delete next[productID];
+      else next[productID] = quantity;
+      return next;
+    });
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (lines.length === 0) {
+      setError("Add at least one product to your order.");
+      return;
+    }
+    if (belowMinimum) {
+      setError(`The minimum order value is ${formatMoney(minOrder, store!.currency)}.`);
+      return;
+    }
+    setPlacing(true);
+    setError(null);
+    try {
+      const result = await storefrontApi.placeOrder(slug, {
+        customer: { name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim(), company: form.company.trim() },
+        lines: lines.map((line) => ({ product_id: line.product.id, quantity: String(line.quantity) })),
+        notes: form.notes.trim(),
+        requested_date: form.requested_date,
+      });
+      setPlaced(result.data);
+      setCart({});
+      if (account) {
+        storefrontApi.account(slug)
+          .then((current) => setAccount(current.data))
+          .catch(() => undefined);
+      }
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not place the order.");
+    } finally {
+      setPlacing(false);
+    }
+  }
+
+  if (portalOpen) {
+    return (
+      <div className="sf-shell" style={theme}>
+        <CustomerPortal
+          store={store}
+          account={account}
+          onAccountChange={setAccount}
+          onClose={() => setPortalOpen(false)}
+        />
+      </div>
+    );
+  }
+
+  if (placed) {
+    return (
+      <div className="sf-shell" style={theme}>
+        <div className="sf-success">
+          <span className="sf-success-mark">✓</span>
+          <h1>Order sent</h1>
+          <p>
+            Your order <strong>{placed.order_number}</strong> has been sent to {store.business_name}.
+            The team will confirm it and get in touch.
+          </p>
+          <dl>
+            <div><dt>Total</dt><dd>{formatMoney(placed.grand_total, placed.currency)}</dd></div>
+            <div><dt>Requested delivery</dt><dd>{formatDate(placed.promised_delivery_date)}</dd></div>
+            <div><dt>Status</dt><dd>Awaiting confirmation</dd></div>
+          </dl>
+          <div className="sf-success-actions">
+            <button type="button" className="sf-button" onClick={() => { setPlaced(null); setForm({ name: "", company: "", email: "", phone: "", requested_date: "", notes: "" }); }}>
+              Place another order
+            </button>
+            {account && (
+              <button type="button" className="sf-button sf-button-ghost" onClick={() => { setPlaced(null); setPortalOpen(true); }}>
+                View my orders
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="sf-shell" style={theme}>
+      <header className="sf-header">
+        <div className="sf-brand">
+          {store.logo_url ? (
+            <img src={store.logo_url} alt="" className="sf-logo" />
+          ) : (
+            <span className="sf-mark">{store.business_name.slice(0, 1).toUpperCase()}</span>
+          )}
+          <div>
+            <strong>{store.business_name}</strong>
+            <small>Order online</small>
+          </div>
+        </div>
+        <div className="sf-header-actions">
+          <div className="sf-header-contact">
+            {settings.contact_email && <a href={`mailto:${settings.contact_email}`}>{settings.contact_email}</a>}
+            {settings.contact_phone && <a href={`tel:${settings.contact_phone}`}>{settings.contact_phone}</a>}
+          </div>
+          <button type="button" className="sf-account-button" onClick={() => setPortalOpen(true)}>
+            <span className="sf-account-dot" aria-hidden="true">{account ? account.display_name.slice(0, 1).toUpperCase() : "◎"}</span>
+            {account ? account.display_name : "My account"}
+          </button>
+        </div>
+      </header>
+
+      <section className={`sf-hero${store.hero_url ? " has-image" : " has-art"}`}>
+        <div className="sf-hero-copy">
+          <span className="sf-eyebrow">Order online</span>
+          <h1>{settings.headline}</h1>
+          {settings.subheadline && <p>{settings.subheadline}</p>}
+          {settings.about && <p className="sf-about">{settings.about}</p>}
+          <div className="sf-hero-meta">
+            <span>{store.products.length} product{store.products.length === 1 ? "" : "s"}</span>
+            {settings.lead_time_days > 0 && <span>Typical lead time {settings.lead_time_days} days</span>}
+            {minOrder > 0 && <span>Minimum order {formatMoney(minOrder, store.currency)}</span>}
+          </div>
+        </div>
+        {store.hero_url ? (
+          <div className="sf-hero-media">
+            <img src={store.hero_url} alt={`${store.business_name} cover`} />
+          </div>
+        ) : (
+          <div className="sf-hero-art" aria-hidden="true">
+            <div className="sf-swatch-stack">
+              <span /><span /><span />
+            </div>
+            <div className="sf-hero-art-card">
+              <small>Mill note</small>
+              <strong>Knitted · Dyed · Finished</strong>
+              <span>Every lot traceable, sampling in-house.</span>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {error && <div className="sf-alert" role="alert">{error}</div>}
+
+      <div className="sf-layout">
+        <section className="sf-catalogue" aria-label="Catalogue">
+          <div className="sf-catalogue-head">
+            <div>
+              <span className="sf-eyebrow">Catalogue</span>
+              <h2>Choose your fabrics</h2>
+            </div>
+            <span className="sf-catalogue-count">
+              {store.products.length} product{store.products.length === 1 ? "" : "s"} · per-unit pricing
+            </span>
+          </div>
+
+          {store.products.length === 0 ? (
+            <div className="sf-empty-card">
+              <h2>No products published yet</h2>
+              <p>{store.business_name} has not added products to this order page. Contact the team to order directly.</p>
+            </div>
+          ) : (
+            <div className="sf-product-grid">
+              {store.products.map((product, index) => {
+                const quantity = cart[product.id] ?? 0;
+                const gsm = gsmFromName(product.name);
+                return (
+                  <article className={`sf-product ${quantity > 0 ? "is-selected" : ""}`} key={product.id}>
+                    <div className={`sf-product-art shade-${(index % 4) + 1}`}>
+                      <span className="sf-product-weave" aria-hidden="true" />
+                      <span className="sf-product-gsm">{gsm || product.sku}</span>
+                      <span className="sf-product-index">0{index + 1}</span>
+                    </div>
+                    <div className="sf-product-body">
+                      <div className="sf-product-head">
+                        <h3>{product.name}</h3>
+                        <span className="sf-product-sku">{product.sku}</span>
+                      </div>
+                      {product.description && <p>{product.description}</p>}
+                      <div className="sf-product-tags">
+                        <span>per {product.unit}</span>
+                        {Number(product.tax_rate) > 0 && <span>+{Number(product.tax_rate)}% tax</span>}
+                      </div>
+                    </div>
+                    <div className="sf-product-foot">
+                      <div className="sf-product-price">
+                        <strong>{formatMoney(product.price, store.currency)}</strong>
+                        <span>per {product.unit}</span>
+                      </div>
+                      <div className="sf-product-action">
+                        {quantity === 0 ? (
+                          <button type="button" className="sf-button" onClick={() => add(product)} disabled={!canOrder}>
+                            Add
+                          </button>
+                        ) : (
+                          <div className="sf-stepper">
+                            <button type="button" onClick={() => setQuantity(product.id, quantity - 1)} aria-label={`Remove one ${product.name}`}>−</button>
+                            <input
+                              type="number"
+                              min={1}
+                              value={quantity}
+                              aria-label={`Quantity of ${product.name}`}
+                              onChange={(event) => setQuantity(product.id, Math.max(0, Number(event.target.value) || 0))}
+                            />
+                            <button type="button" onClick={() => setQuantity(product.id, quantity + 1)} aria-label={`Add one ${product.name}`}>+</button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {store.products.length > 0 && (
+            <div className="sf-catalogue-note">
+              <div>
+                <span className="sf-eyebrow">How ordering works</span>
+                <h3>Send it, we confirm it, then we make it.</h3>
+                <p>Every order arrives with your fabric selection and contact details. The team checks availability and confirms before production starts.</p>
+              </div>
+              <ol>
+                <li><span>1</span><div><strong>Add fabrics</strong><small>Pick products and quantities.</small></div></li>
+                <li><span>2</span><div><strong>Send the order</strong><small>Add your contact and delivery notes.</small></div></li>
+                <li><span>3</span><div><strong>Track it</strong><small>Sign in to see status and dates.</small></div></li>
+              </ol>
+            </div>
+          )}
+        </section>
+
+        <aside className="sf-side" aria-label="Your order">
+          {canOrder ? (
+            <form className="sf-order-card" onSubmit={submit}>
+              <div className="sf-order-head">
+                <div>
+                  <span className="sf-eyebrow">Order summary</span>
+                  <h2>Your order</h2>
+                </div>
+                <span className="sf-order-count">{lines.reduce((sum, line) => sum + line.quantity, 0)} item{lines.reduce((sum, line) => sum + line.quantity, 0) === 1 ? "" : "s"}</span>
+              </div>
+
+              {account && (
+                <div className="sf-signed-in">
+                  <span>Signed in as <strong>{account.display_name}</strong></span>
+                  <button type="button" onClick={() => setPortalOpen(true)}>View my orders</button>
+                </div>
+              )}
+
+              {lines.length === 0 ? (
+                <p className="sf-muted">Add products from the catalogue to start an order.</p>
+              ) : (
+                <ul className="sf-cart">
+                  {lines.map((line) => (
+                    <li key={line.product.id}>
+                      <div>
+                        <strong>{line.product.name}</strong>
+                        <small>{line.quantity} × {formatMoney(line.product.price, store.currency)} / {line.product.unit}</small>
+                      </div>
+                      <span>{formatMoney(Number(line.product.price) * line.quantity, store.currency)}</span>
+                      <button type="button" className="sf-remove" onClick={() => setQuantity(line.product.id, 0)} aria-label={`Remove ${line.product.name}`}>×</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <dl className="sf-totals">
+                <div><dt>Subtotal</dt><dd>{formatMoney(subtotal, store.currency)}</dd></div>
+                <div><dt>Tax</dt><dd>{formatMoney(tax, store.currency)}</dd></div>
+                <div className="sf-total-row"><dt>Total</dt><dd>{formatMoney(grandTotal, store.currency)}</dd></div>
+              </dl>
+              {belowMinimum && <p className="sf-note">Minimum order is {formatMoney(minOrder, store.currency)}.</p>}
+
+              {lines.length > 0 ? (
+                <>
+                  <div className="sf-order-label">Your details</div>
+                  <div className="sf-fields">
+                    <label>Your name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label>
+                    <label>Company<input value={form.company} onChange={(event) => setForm({ ...form, company: event.target.value })} placeholder="Optional" /></label>
+                    <label>Email<input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} placeholder="you@company.com" /></label>
+                    <label>Phone<input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} placeholder="Optional" /></label>
+                    <label>Required by<input type="date" min={todayISO()} value={form.requested_date} onChange={(event) => setForm({ ...form, requested_date: event.target.value })} /></label>
+                    <label>Notes<textarea rows={3} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Shade, packing or delivery notes" /></label>
+                  </div>
+
+                  <button className="sf-button sf-submit" type="submit" disabled={placing || belowMinimum}>
+                    {placing ? "Sending…" : "Send order"}
+                  </button>
+                  <p className="sf-note">The supplier will confirm your order before production starts.</p>
+                </>
+              ) : (
+                <p className="sf-order-empty-hint">Add a fabric from the catalogue to continue.</p>
+              )}
+            </form>
+          ) : (
+            <div className="sf-order-card">
+              <h2>Ordering is paused</h2>
+              <p className="sf-muted">
+                {store.business_name} is not accepting online orders right now.
+                {settings.contact_email && <> Email <a href={`mailto:${settings.contact_email}`}>{settings.contact_email}</a> to order.</>}
+              </p>
+            </div>
+          )}
+
+          {settings.sections.map((section) => (
+            <div className="sf-section-card" key={section.id}>
+              <h3>{section.title}</h3>
+              <p>{section.body}</p>
+            </div>
+          ))}
+        </aside>
+      </div>
+
+      {store.gallery.length > 0 && (
+        <section className="sf-gallery" aria-label="Gallery">
+          <div className="sf-gallery-head">
+            <div>
+              <span className="sf-eyebrow">Inside the unit</span>
+              <h2>From the floor to the finish.</h2>
+            </div>
+            <span>{store.gallery.length} photo{store.gallery.length === 1 ? "" : "s"}</span>
+          </div>
+          <div className="sf-gallery-grid">
+            {store.gallery.map((image, index) => (
+              <figure key={image.id} className={`sf-gallery-item${index === 0 && store.gallery.length >= 3 ? " is-featured" : ""}`}>
+                <img src={image.url} alt={`${store.business_name} gallery ${index + 1}`} loading="lazy" />
+              </figure>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <footer className="sf-powered-footer">
+        <div className="sf-powered-inner">
+          <div className="sf-powered-top">
+            <div>
+              <strong>{store.business_name}</strong>
+              <span>Order online · {store.currency}</span>
+              {settings.footer_note && <p>{settings.footer_note}</p>}
+            </div>
+            <div className="sf-powered-links">
+              {settings.contact_email && <a href={`mailto:${settings.contact_email}`}>{settings.contact_email}</a>}
+              {settings.contact_phone && <a href={`tel:${settings.contact_phone}`}>{settings.contact_phone}</a>}
+              <a href="/">Order portal</a>
+            </div>
+          </div>
+          <a className="sf-powered-mark" href={siteURL("www")}>
+            <span>Powered by</span>
+            <span className="sf-powered-brand">
+              <img src={sewioMark} alt="" />
+              <strong>Sewio</strong>
+            </span>
+          </a>
+          <div className="sf-powered-base">
+            <small>© {new Date().getFullYear()} {store.business_name}. All rights reserved.</small>
+            <small>Garment manufacturing, on one timeline.</small>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
+function gsmFromName(name: string) {
+  const match = name.match(/(\d{2,4})\s*gsm/i);
+  return match ? `${match[1]} GSM` : "";
+}
+
+function formatDate(value: string) {
+  const parsed = new Date(`${value}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return parsed.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+}

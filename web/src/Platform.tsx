@@ -1,0 +1,462 @@
+import { FormEvent, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { ApiError, Me, PlatformCoupon, PlatformMetrics, PlatformPlan, PlatformTenant, platformApi } from "./api";
+import { formatDate, formatMoney, humanize, statusTone } from "./format";
+
+type Props = { me: Me };
+type Tab = "overview" | "tenants" | "plans";
+
+const statuses = ["pending_setup", "trial", "active", "past_due", "suspended", "closed"];
+const enforcements = ["block", "warn", "overage"];
+
+export function Platform({ me }: Props) {
+  const [tab, setTab] = useState<Tab>("overview");
+  const [metrics, setMetrics] = useState<PlatformMetrics | null>(null);
+  const [tenants, setTenants] = useState<PlatformTenant[]>([]);
+  const [plans, setPlans] = useState<PlatformPlan[]>([]);
+  const [coupons, setCoupons] = useState<PlatformCoupon[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [planForm, setPlanForm] = useState({ code: "", name: "", price: "999", trial_days: "14", billing_interval: "monthly", users: "", locations: "" });
+  const [couponForm, setCouponForm] = useState({
+    plan_code: "", code: "", description: "", discount_type: "percent", discount_value: "10",
+    max_redemptions: "", starts_at: "", ends_at: "",
+  });
+  const [editing, setEditing] = useState<PlatformPlan | null>(null);
+  const [editForm, setEditForm] = useState({ name: "", description: "", price: "", trial_days: "14", billing_interval: "monthly", status: "active", users: "", locations: "", enforcement: "block" });
+
+  useEffect(() => { void load(); }, []);
+
+  useEffect(() => {
+    if (!editing) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setEditing(null); };
+    document.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+    };
+  }, [editing]);
+
+  async function load() {
+    setLoading(true); setError(null);
+    try {
+      const [tenantRes, planRes, metricRes] = await Promise.all([
+        platformApi.tenants(),
+        platformApi.plans().catch(() => null),
+        platformApi.metrics().catch(() => null),
+      ]);
+      setTenants(tenantRes.data);
+      setPlans(planRes?.data ?? []);
+      setMetrics(metricRes?.data ?? null);
+      setCoupons((await platformApi.coupons().catch(() => null))?.data ?? []);
+    } catch (err) { setError(err instanceof ApiError ? err.message : "Could not load the platform console."); }
+    finally { setLoading(false); }
+  }
+
+  async function changeStatus(tenant: PlatformTenant, status: string) {
+    if (status === tenant.status) return;
+    const reason = window.prompt(`Reason for setting ${tenant.name} to ${humanize(status)}?`) ?? "";
+    if (!reason.trim()) return;
+    try {
+      await platformApi.updateTenant(tenant.id, status, reason);
+      setNotice(`${tenant.name} is now ${humanize(status)}.`);
+      await load();
+    } catch (err) { setError(err instanceof ApiError ? err.message : "Could not update tenant."); }
+  }
+
+  async function createPlan(event: FormEvent) {
+    event.preventDefault(); setError(null);
+    try {
+      await platformApi.createPlan({ code: planForm.code, name: planForm.name, price: planForm.price, trial_days: Number(planForm.trial_days) || 0, billing_interval: planForm.billing_interval });
+      await setPlanLimit(planForm.code, "users", planForm.users);
+      await setPlanLimit(planForm.code, "locations", planForm.locations);
+      setPlanForm({ code: "", name: "", price: "999", trial_days: "14", billing_interval: "monthly", users: "", locations: "" });
+      setPlans((await platformApi.plans()).data); setNotice("Plan created."); await load();
+    } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not create plan."); }
+  }
+
+  async function setPlanLimit(code: string, feature: string, raw: string) {
+    await platformApi.setEntitlement(code, feature, {
+      limit_value: raw.trim() === "" ? null : Number(raw),
+      enabled: true,
+      enforcement: "block",
+    });
+  }
+
+  function openPlanEditor(plan: PlatformPlan) {
+    const users = plan.entitlements.find((ent) => ent.feature_key === "users");
+    const locations = plan.entitlements.find((ent) => ent.feature_key === "locations");
+    setEditing(plan);
+    setEditForm({
+      name: plan.name,
+      description: plan.description || "",
+      price: String(Number(plan.price)),
+      trial_days: String(plan.trial_days),
+      billing_interval: plan.billing_interval,
+      status: plan.status,
+      users: users?.limit_value != null ? String(users.limit_value) : "",
+      locations: locations?.limit_value != null ? String(locations.limit_value) : "",
+      enforcement: users?.enforcement || locations?.enforcement || "block",
+    });
+  }
+
+  async function savePlan(event: FormEvent) {
+    event.preventDefault();
+    if (!editing) return;
+    setError(null);
+    try {
+      await platformApi.updatePlan(editing.code, {
+        name: editForm.name, description: editForm.description, price: editForm.price,
+        trial_days: Number(editForm.trial_days) || 0, billing_interval: editForm.billing_interval,
+        status: editForm.status,
+      });
+      for (const feature of ["users", "locations"]) {
+        const raw = feature === "users" ? editForm.users : editForm.locations;
+        await platformApi.setEntitlement(editing.code, feature, {
+          limit_value: raw.trim() === "" ? null : Number(raw),
+          enabled: true,
+          enforcement: editForm.enforcement,
+        });
+      }
+      setPlans((await platformApi.plans()).data);
+      setEditing(null);
+      setNotice(`${editForm.name} updated.`);
+      await load();
+    } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not update the plan."); }
+  }
+
+  async function togglePlan(plan: PlatformPlan) {
+    setError(null);
+    try {
+      await platformApi.updatePlan(plan.code, { status: plan.status === "active" ? "inactive" : "active" });
+      setPlans((await platformApi.plans()).data);
+    } catch (err) { setError(err instanceof ApiError ? err.message : "Could not update plan."); }
+  }
+
+  async function createCoupon(event: FormEvent) {
+    event.preventDefault(); setError(null);
+    try {
+      await platformApi.createCoupon({
+        plan_code: couponForm.plan_code,
+        code: couponForm.code,
+        description: couponForm.description,
+        discount_type: couponForm.discount_type,
+        discount_value: couponForm.discount_value,
+        max_redemptions: couponForm.max_redemptions.trim() === "" ? null : Number(couponForm.max_redemptions),
+        starts_at: couponForm.starts_at,
+        ends_at: couponForm.ends_at,
+      });
+      setCoupons((await platformApi.coupons()).data);
+      setCouponForm({ plan_code: "", code: "", description: "", discount_type: "percent", discount_value: "10", max_redemptions: "", starts_at: "", ends_at: "" });
+      setNotice("Coupon created.");
+    } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not create the coupon."); }
+  }
+
+  async function toggleCoupon(coupon: PlatformCoupon) {
+    setError(null);
+    try {
+      await platformApi.updateCoupon(coupon.id, { status: coupon.status === "active" ? "inactive" : "active" });
+      setCoupons((await platformApi.coupons()).data);
+    } catch (err) { setError(err instanceof ApiError ? err.message : "Could not update the coupon."); }
+  }
+
+  async function removeCoupon(coupon: PlatformCoupon) {
+    if (!window.confirm(`Delete coupon ${coupon.code}?`)) return;
+    setError(null);
+    try {
+      await platformApi.deleteCoupon(coupon.id);
+      setCoupons((await platformApi.coupons()).data);
+      setNotice("Coupon deleted.");
+    } catch (err) { setError(err instanceof ApiError ? err.message : "Could not delete the coupon."); }
+  }
+
+  if (!me.platform_admin) {
+    return <div className="alert alert-error">Platform administrator access is required.</div>;
+  }
+
+  const totals = metrics?.totals;
+
+  return (
+    <div className="page-stack">
+      <section className="page-toolbar">
+        <div>
+          <span className="eyebrow">Super admin</span>
+          <h2>Platform console</h2>
+          <p className="muted">Business metrics, growth, plans and tenant lifecycle.</p>
+        </div>
+        <div className="segmented">
+          <button className={tab === "overview" ? "active" : ""} onClick={() => setTab("overview")}>Overview</button>
+          <button className={tab === "tenants" ? "active" : ""} onClick={() => setTab("tenants")}>Tenants</button>
+          <button className={tab === "plans" ? "active" : ""} onClick={() => setTab("plans")}>Plans &amp; pricing</button>
+        </div>
+      </section>
+
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
+
+      {tab === "overview" && (
+        <>
+          <section className="kpi-grid" aria-label="Platform metrics">
+            <Kpi label="Tenants" value={totals ? String(totals.tenants) : "—"} hint={totals ? `${totals.new_tenants_30d} new in 30 days` : "All organisations"} />
+            <Kpi label="Active tenants" value={totals ? String(totals.active) : "—"} hint={totals ? `${totals.trial} on trial · ${totals.at_risk} at risk` : "Paying workspaces"} />
+            <Kpi label="MRR" value={totals ? formatMoney(totals.mrr) : "—"} hint={totals ? `${formatMoney(totals.arr)} ARR` : "Monthly recurring revenue"} />
+            <Kpi label="Growth · 30d" value={totals ? `${totals.growth_rate >= 0 ? "+" : ""}${totals.growth_rate.toFixed(1)}%` : "—"} hint="New tenants vs previous 30 days" />
+            <Kpi label="Churn · 30d" value={totals ? `${totals.churn_rate.toFixed(1)}%` : "—"} hint={totals ? `${totals.churned_30d} tenants churned` : "Latest subscription state"} />
+            <Kpi label="Orders · 30d" value={totals ? String(totals.orders_30d) : "—"} hint={totals ? `${formatMoney(totals.gmv_30d)} GMV` : "Orders received platform-wide"} />
+            <Kpi label="Users" value={totals ? String(totals.users) : "—"} hint={totals ? `${totals.locations} locations · ${totals.customers} customers` : "Across all tenants"} />
+            <Kpi label="GMV · all time" value={totals ? formatMoney(totals.gmv) : "—"} hint={totals ? `${totals.orders} orders` : "Order value platform-wide"} />
+          </section>
+
+          {metrics && (
+            <>
+              <section className="dashboard-charts">
+                <GrowthChart series={metrics.series} />
+                <OrdersChart series={metrics.series} />
+              </section>
+
+              <section className="platform-tables">
+                <div className="card">
+                  <div className="card-head"><div><h3>Top companies</h3><p className="muted">By order value across their lifetime.</p></div></div>
+                  <div className="table-wrap"><table>
+                    <thead><tr><th>Company</th><th>Plan</th><th className="num">Users</th><th className="num">Locations</th><th className="num">Orders</th><th className="num">GMV</th></tr></thead>
+                    <tbody>{metrics.top_tenants.map((tenant) => (
+                      <tr key={tenant.id}>
+                        <td><strong>{tenant.name}</strong><div className="muted small mono">{tenant.slug}</div></td>
+                        <td>{tenant.plan}</td>
+                        <td className="num">{tenant.users}</td>
+                        <td className="num">{tenant.locations}</td>
+                        <td className="num">{tenant.orders}</td>
+                        <td className="num">{formatMoney(tenant.gmv)}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table></div>
+                </div>
+
+                <div className="card">
+                  <div className="card-head"><div><h3>Plan distribution</h3><p className="muted">Tenants, users and locations per plan.</p></div></div>
+                  <div className="table-wrap"><table>
+                    <thead><tr><th>Plan</th><th className="num">Price</th><th className="num">Tenants</th><th className="num">Users</th><th className="num">Locations</th></tr></thead>
+                    <tbody>{metrics.plans.map((plan) => (
+                      <tr key={plan.code}>
+                        <td><strong>{plan.name}</strong><div className="muted small">{plan.billing_interval} · {humanize(plan.status)}</div></td>
+                        <td className="num">{plan.currency} {Number(plan.price).toLocaleString("en-IN")}</td>
+                        <td className="num">{plan.tenants}</td>
+                        <td className="num">{plan.users}</td>
+                        <td className="num">{plan.locations}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table></div>
+                </div>
+              </section>
+
+              <section className="card">
+                <div className="card-head"><div><h3>Recent signups</h3><p className="muted">Newest organisations on the platform.</p></div></div>
+                <ul className="compact-list">
+                  {metrics.recent_tenants.map((tenant) => (
+                    <li key={tenant.id}>
+                      <div><strong>{tenant.name}</strong><span className="muted small"> · {tenant.slug} · {tenant.plan}</span></div>
+                      <span className="muted small">{formatDate(String(tenant.created_at).slice(0, 10))}</span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            </>
+          )}
+        </>
+      )}
+
+      {tab === "tenants" && (
+        <section className="card">
+          <div className="card-head"><div><h3>All tenants</h3><p className="muted">Platform lifecycle controls. Business data is not browsable from this console.</p></div><span className="badge badge-info">{tenants.length} tenants</span></div>
+          {loading ? <p className="muted">Loading tenants…</p> : (
+            <div className="table-wrap"><table><thead><tr><th>Tenant</th><th>Owner</th><th>Plan</th><th>Status</th><th className="num">Users</th><th className="num">Orders</th><th>Created</th><th>Set status</th></tr></thead>
+              <tbody>{tenants.map((tenant) => <tr key={tenant.id}>
+                <td><strong>{tenant.name}</strong><span className="muted small mono"> · {tenant.slug}</span></td>
+                <td>{tenant.owner_email || "—"}</td>
+                <td>{tenant.plan} <span className="muted small">({humanize(tenant.subscription_status)})</span></td>
+                <td><span className={`badge ${statusTone(tenant.status)}`}>{humanize(tenant.status)}</span></td>
+                <td className="num">{tenant.users}</td>
+                <td className="num">{tenant.orders}</td>
+                <td>{formatDate(String(tenant.created_at).slice(0, 10))}</td>
+                <td><select value={tenant.status} onChange={(e) => void changeStatus(tenant, e.target.value)}>{statuses.map((s) => <option key={s} value={s}>{humanize(s)}</option>)}</select></td>
+              </tr>)}</tbody>
+            </table></div>
+          )}
+        </section>
+      )}
+
+      {tab === "plans" && (
+        <>
+          <section className="card">
+            <div className="card-head"><div><h3>Plans &amp; pricing</h3><p className="muted">Set price, billing interval, trial and the user/location limits enforced at signup and usage.</p></div></div>
+            <div className="plan-grid">
+              {plans.map((plan) => {
+                const users = plan.entitlements.find((ent) => ent.feature_key === "users");
+                const locations = plan.entitlements.find((ent) => ent.feature_key === "locations");
+                return (
+                  <article className={`plan-card${editing?.code === plan.code ? " editing" : ""}`} key={plan.id}>
+                    <div className="plan-card-head">
+                      <div><h4>{plan.name}</h4><span className="muted small mono">{plan.code}</span></div>
+                      <span className={`badge ${statusTone(plan.status)}`}>{humanize(plan.status)}</span>
+                    </div>
+                    <div className="plan-price">{plan.currency} {Number(plan.price).toLocaleString("en-IN")}<span className="muted small"> / {plan.billing_interval === "yearly" ? "year" : "month"}</span></div>
+                    <ul className="plan-limits">
+                      <li><span>Users</span><strong>{users?.limit_value ?? "Unlimited"}</strong></li>
+                      <li><span>Locations</span><strong>{locations?.limit_value ?? "Unlimited"}</strong></li>
+                      <li><span>Trial</span><strong>{plan.trial_days} days</strong></li>
+                      <li><span>Active coupons</span><strong>{coupons.filter((coupon) => coupon.status === "active" && (!coupon.plan_id || coupon.plan_code === plan.code)).length}</strong></li>
+                      <li><span>Enforcement</span><strong>{humanize(users?.enforcement || "block")}</strong></li>
+                    </ul>
+                    <div className="row-actions">
+                      <button className="btn btn-ghost btn-sm" onClick={() => openPlanEditor(plan)}>Edit plan</button>
+                      <button className="link" onClick={() => void togglePlan(plan)}>{plan.status === "active" ? "Deactivate" : "Activate"}</button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="card">
+            <div className="card-head"><div><h3>Discounts, offers &amp; coupons</h3><p className="muted">Percentage or fixed-amount codes with optional plan targeting, redemption limits and validity windows.</p></div><span className="badge badge-info">{coupons.length} code{coupons.length === 1 ? "" : "s"}</span></div>
+            <form className="stack" onSubmit={createCoupon}>
+              <div className="form-grid">
+                <label>Plan<select value={couponForm.plan_code} onChange={(e) => setCouponForm({ ...couponForm, plan_code: e.target.value })}><option value="">All plans</option>{plans.map((plan) => <option key={plan.code} value={plan.code}>{plan.name}</option>)}</select></label>
+                <label>Code *<input value={couponForm.code} onChange={(e) => setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })} placeholder="FESTIVE20" required /></label>
+                <label>Discount type<select value={couponForm.discount_type} onChange={(e) => setCouponForm({ ...couponForm, discount_type: e.target.value })}><option value="percent">Percentage</option><option value="fixed">Fixed amount</option></select></label>
+                <label>Value *<input inputMode="decimal" value={couponForm.discount_value} onChange={(e) => setCouponForm({ ...couponForm, discount_value: e.target.value })} required /></label>
+                <label>Max redemptions<input inputMode="numeric" value={couponForm.max_redemptions} onChange={(e) => setCouponForm({ ...couponForm, max_redemptions: e.target.value })} placeholder="Unlimited" /></label>
+                <label>Description<input value={couponForm.description} onChange={(e) => setCouponForm({ ...couponForm, description: e.target.value })} placeholder="Festive launch offer" /></label>
+                <label>Starts<input type="date" value={couponForm.starts_at} onChange={(e) => setCouponForm({ ...couponForm, starts_at: e.target.value })} /></label>
+                <label>Ends<input type="date" value={couponForm.ends_at} onChange={(e) => setCouponForm({ ...couponForm, ends_at: e.target.value })} /></label>
+              </div>
+              <div className="form-actions"><button className="btn btn-primary" type="submit">Create coupon</button></div>
+            </form>
+            {coupons.length === 0 ? <p className="muted">No coupons yet.</p> : (
+              <div className="table-wrap"><table>
+                <thead><tr><th>Code</th><th>Plan</th><th>Discount</th><th>Validity</th><th className="num">Redeemed</th><th>Status</th><th /></tr></thead>
+                <tbody>{coupons.map((coupon) => (
+                  <tr key={coupon.id}>
+                    <td><strong className="mono">{coupon.code}</strong>{coupon.description && <div className="muted small">{coupon.description}</div>}</td>
+                    <td>{coupon.plan_name ?? "All plans"}</td>
+                    <td>{coupon.discount_type === "percent" ? `${Number(coupon.discount_value)}%` : formatMoney(coupon.discount_value)}</td>
+                    <td className="small">{coupon.starts_at ? formatDate(String(coupon.starts_at).slice(0, 10)) : "Now"} → {coupon.ends_at ? formatDate(String(coupon.ends_at).slice(0, 10)) : "No end"}</td>
+                    <td className="num">{coupon.redeemed_count}{coupon.max_redemptions != null ? ` / ${coupon.max_redemptions}` : ""}</td>
+                    <td><span className={`badge ${statusTone(coupon.status)}`}>{humanize(coupon.status)}</span></td>
+                    <td className="row-actions"><button className="link" onClick={() => void toggleCoupon(coupon)}>{coupon.status === "active" ? "Deactivate" : "Activate"}</button><button className="link" onClick={() => void removeCoupon(coupon)}>Delete</button></td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            )}
+          </section>
+
+          {editing && createPortal((
+            <>
+              <div className="drawer-overlay" onClick={() => setEditing(null)} />
+              <aside className="customer-drawer" role="dialog" aria-modal="true" aria-label={`Edit ${editing.name}`}>
+                <div className="drawer-head">
+                  <div>
+                    <span className="eyebrow">Plan · {editing.code}</span>
+                    <h3>Edit {editing.name}</h3>
+                    <div className="badge badge-info">Pricing &amp; entitlements</div>
+                  </div>
+                  <button className="icon-btn" onClick={() => setEditing(null)} aria-label="Close">×</button>
+                </div>
+                <form className="drawer-body" onSubmit={savePlan}>
+                  <label>Name<input value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} required /></label>
+                  <label>Description<textarea rows={2} value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} /></label>
+                  <div className="form-grid">
+                    <label>Price<input inputMode="decimal" value={editForm.price} onChange={(e) => setEditForm({ ...editForm, price: e.target.value })} required /></label>
+                    <label>Billing interval<select value={editForm.billing_interval} onChange={(e) => setEditForm({ ...editForm, billing_interval: e.target.value })}><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label>
+                    <label>Trial days<input type="number" min={0} max={90} value={editForm.trial_days} onChange={(e) => setEditForm({ ...editForm, trial_days: e.target.value })} /></label>
+                    <label>Status<select value={editForm.status} onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
+                    <label>Users limit<input inputMode="numeric" value={editForm.users} onChange={(e) => setEditForm({ ...editForm, users: e.target.value })} placeholder="Unlimited" /></label>
+                    <label>Locations limit<input inputMode="numeric" value={editForm.locations} onChange={(e) => setEditForm({ ...editForm, locations: e.target.value })} placeholder="Unlimited" /></label>
+                  </div>
+                  <label>Limit enforcement<select value={editForm.enforcement} onChange={(e) => setEditForm({ ...editForm, enforcement: e.target.value })}>{enforcements.map((mode) => <option key={mode} value={mode}>{humanize(mode)}</option>)}</select></label>
+                  <p className="muted small">Changes apply to new and existing subscriptions on this plan.</p>
+                  <div className="form-actions">
+                    <button className="btn btn-primary" type="submit">Save plan</button>
+                    <button className="btn btn-ghost" type="button" onClick={() => setEditing(null)}>Cancel</button>
+                  </div>
+                </form>
+              </aside>
+            </>
+          ), document.body)}
+
+          <section className="card">
+            <div className="card-head"><div><h3>Create plan</h3><p className="muted">Add a new tier with pricing and seat/location limits.</p></div></div>
+            <form className="inline-form" onSubmit={createPlan}>
+              <label>Code<input value={planForm.code} onChange={(e) => setPlanForm({ ...planForm, code: e.target.value })} required /></label>
+              <label>Name<input value={planForm.name} onChange={(e) => setPlanForm({ ...planForm, name: e.target.value })} required /></label>
+              <label>Price<input inputMode="decimal" value={planForm.price} onChange={(e) => setPlanForm({ ...planForm, price: e.target.value })} /></label>
+              <label>Interval<select value={planForm.billing_interval} onChange={(e) => setPlanForm({ ...planForm, billing_interval: e.target.value })}><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label>
+              <label>Trial days<input inputMode="numeric" value={planForm.trial_days} onChange={(e) => setPlanForm({ ...planForm, trial_days: e.target.value })} /></label>
+              <label>Users<input inputMode="numeric" value={planForm.users} onChange={(e) => setPlanForm({ ...planForm, users: e.target.value })} placeholder="∞" /></label>
+              <label>Locations<input inputMode="numeric" value={planForm.locations} onChange={(e) => setPlanForm({ ...planForm, locations: e.target.value })} placeholder="∞" /></label>
+              <button className="btn btn-primary" type="submit">Create plan</button>
+            </form>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
+
+function GrowthChart({ series }: { series: PlatformMetrics["series"] }) {
+  const max = Math.max(...series.map((point) => Math.max(point.new_tenants, point.churned_tenants)), 1);
+  return (
+    <div className="card chart-card">
+      <div className="card-head">
+        <div><h3>Tenant growth</h3><p className="muted">New vs churned tenants · last 12 months</p></div>
+        <div className="admin-legend"><span><i className="dot new" />New</span><span><i className="dot churn" />Churned</span></div>
+      </div>
+      <div className="admin-growth-chart">
+        {series.map((point) => (
+          <div className="admin-month" key={point.month} title={`${monthLabel(point.month)}: ${point.new_tenants} new, ${point.churned_tenants} churned`}>
+            <div className="admin-pair">
+              <span className="admin-bar new" style={{ height: `${(point.new_tenants / max) * 100}%` }} />
+              <span className="admin-bar churn" style={{ height: `${(point.churned_tenants / max) * 100}%` }} />
+            </div>
+            <span className="admin-month-label">{monthLabel(point.month)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function OrdersChart({ series }: { series: PlatformMetrics["series"] }) {
+  const max = Math.max(...series.map((point) => point.orders), 1);
+  return (
+    <div className="card chart-card">
+      <div className="card-head"><div><h3>Orders received</h3><p className="muted">Monthly order volume · last 12 months</p></div></div>
+      <div className="bar-chart admin-bar-chart">
+        {series.map((point) => (
+          <div className="bar-col" key={point.month} title={`${monthLabel(point.month)}: ${point.orders} orders · ${formatMoney(point.gmv)}`}>
+            <div className="bar-track"><div className="bar-fill" style={{ height: `${Math.max((point.orders / max) * 100, point.orders > 0 ? 4 : 0)}%` }} /></div>
+            <span className="bar-label">{monthLabel(point.month)}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function monthLabel(month: string) {
+  const [year, value] = month.split("-").map(Number);
+  if (!year || !value) return month;
+  return new Date(year, value - 1, 1).toLocaleDateString("en-US", { month: "short" });
+}
+
+function Kpi({ label, value, hint }: { label: string; value: string; hint: string }) {
+  return (
+    <div className="kpi">
+      <span className="kpi-label">{label}</span>
+      <strong className="kpi-value">{value}</strong>
+      <span className="kpi-hint">{hint}</span>
+    </div>
+  );
+}
