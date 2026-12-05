@@ -18,45 +18,67 @@ import (
 )
 
 type invoiceLine struct {
-	ID            string  `json:"id"`
-	Description   string  `json:"description"`
-	HSNCode       *string `json:"hsn_code,omitempty"`
-	Quantity      string  `json:"quantity"`
-	Unit          string  `json:"unit"`
-	UnitRate      string  `json:"unit_rate"`
-	TaxRate       string  `json:"tax_rate"`
-	TaxableAmount string  `json:"taxable_amount"`
-	TaxAmount     string  `json:"tax_amount"`
-	LineTotal     string  `json:"line_total"`
+	ID              string  `json:"id"`
+	Description     string  `json:"description"`
+	HSNCode         *string `json:"hsn_code,omitempty"`
+	Quantity        string  `json:"quantity"`
+	Unit            string  `json:"unit"`
+	UnitRate        string  `json:"unit_rate"`
+	TaxRate         string  `json:"tax_rate"`
+	DiscountPercent string  `json:"discount_percent"`
+	DiscountAmount  string  `json:"discount_amount"`
+	TaxableAmount   string  `json:"taxable_amount"`
+	TaxAmount       string  `json:"tax_amount"`
+	LineTotal       string  `json:"line_total"`
 }
 
 type invoice struct {
-	ID            string        `json:"id"`
-	InvoiceNumber string        `json:"invoice_number"`
-	CustomerID    string        `json:"customer_id"`
-	CustomerName  string        `json:"customer_name"`
-	CustomerGSTIN *string       `json:"customer_gstin,omitempty"`
-	OrderID       *string       `json:"order_id,omitempty"`
-	InvoiceDate   string        `json:"invoice_date"`
-	DueDate       string        `json:"due_date"`
-	Status        string        `json:"status"`
-	DisplayStatus string        `json:"display_status"`
-	Currency      string        `json:"currency"`
-	Subtotal      string        `json:"subtotal"`
-	TaxTotal      string        `json:"tax_total"`
-	RoundOff      string        `json:"round_off"`
-	GrandTotal    string        `json:"grand_total"`
-	CreditTotal   string        `json:"credit_total"`
-	DebitTotal    string        `json:"debit_total"`
-	AmountPaid    string        `json:"amount_paid"`
-	Outstanding   string        `json:"outstanding"`
-	AmountInWords string        `json:"amount_in_words"`
-	Notes         *string       `json:"notes,omitempty"`
-	Terms         *string       `json:"terms,omitempty"`
-	IssuedAt      *time.Time    `json:"issued_at,omitempty"`
-	Version       int           `json:"version"`
-	CreatedAt     time.Time     `json:"created_at"`
-	Lines         []invoiceLine `json:"lines,omitempty"`
+	ID                   string        `json:"id"`
+	InvoiceNumber        string        `json:"invoice_number"`
+	CustomerID           string        `json:"customer_id"`
+	CustomerName         string        `json:"customer_name"`
+	CustomerGSTIN        *string       `json:"customer_gstin,omitempty"`
+	OrderID              *string       `json:"order_id,omitempty"`
+	InvoiceDate          string        `json:"invoice_date"`
+	DueDate              string        `json:"due_date"`
+	Status               string        `json:"status"`
+	DisplayStatus        string        `json:"display_status"`
+	Currency             string        `json:"currency"`
+	FxRate               string        `json:"fx_rate"`
+	BaseAmount           string        `json:"base_amount"`
+	Subtotal             string        `json:"subtotal"`
+	TaxTotal             string        `json:"tax_total"`
+	DiscountTotal        string        `json:"discount_total"`
+	OrderDiscountPercent string        `json:"order_discount_percent"`
+	SchemeCode           *string       `json:"scheme_code,omitempty"`
+	SchemeDiscount       string        `json:"scheme_discount"`
+	FreightTotal         string        `json:"freight_total"`
+	RoundingMode         string        `json:"rounding_mode"`
+	PlaceOfSupply        *string       `json:"place_of_supply,omitempty"`
+	SupplyType           string        `json:"supply_type"`
+	CGSTTotal            string        `json:"cgst_total"`
+	SGSTTotal            string        `json:"sgst_total"`
+	IGSTTotal            string        `json:"igst_total"`
+	TaxRegime            string        `json:"tax_regime"`
+	TaxLabel             string        `json:"tax_label"`
+	CessTotal            string        `json:"cess_total"`
+	TCSSection           *string       `json:"tcs_section,omitempty"`
+	TCSRate              string        `json:"tcs_rate"`
+	TCSAmount            string        `json:"tcs_amount"`
+	TemplateID           *string       `json:"template_id,omitempty"`
+	RoundOff             string        `json:"round_off"`
+	GrandTotal           string        `json:"grand_total"`
+	CreditTotal          string        `json:"credit_total"`
+	DebitTotal           string        `json:"debit_total"`
+	AmountPaid           string        `json:"amount_paid"`
+	Outstanding          string        `json:"outstanding"`
+	AmountInWords        string        `json:"amount_in_words"`
+	Notes                *string       `json:"notes,omitempty"`
+	Terms                *string       `json:"terms,omitempty"`
+	IssuedAt             *time.Time    `json:"issued_at,omitempty"`
+	Version              int           `json:"version"`
+	CreatedAt            time.Time     `json:"created_at"`
+	Lines                []invoiceLine `json:"lines,omitempty"`
 }
 
 const invoiceSelect = `
@@ -65,7 +87,13 @@ const invoiceSelect = `
 	       CASE WHEN i.status IN ('issued','partially_paid') AND i.due_date < CURRENT_DATE
 	                 AND (i.grand_total + i.debit_total - i.credit_total) > i.amount_paid
 	            THEN 'overdue' ELSE i.status END AS display_status,
-	       i.currency, i.subtotal::text, i.tax_total::text, i.round_off::text, i.grand_total::text,
+	       i.currency, i.fx_rate::text, i.base_amount::text, i.subtotal::text, i.tax_total::text,
+	       i.discount_total::text, i.order_discount_percent::text, i.scheme_code, i.scheme_discount::text,
+	       i.freight_total::text, i.rounding_mode,
+	       i.place_of_supply, i.supply_type,
+	       i.cgst_total::text, i.sgst_total::text, i.igst_total::text, i.cess_total::text, i.tax_regime,
+	       i.tcs_section, i.tcs_rate::text, i.tcs_amount::text, i.template_id::text,
+	       i.round_off::text, i.grand_total::text,
 	       i.credit_total::text, i.debit_total::text,
 	       i.amount_paid::text, (i.grand_total + i.debit_total - i.credit_total - i.amount_paid)::text,
 	       i.notes, i.terms, i.issued_at, i.version, i.created_at
@@ -75,13 +103,19 @@ func scanInvoice(row rowScanner) (invoice, error) {
 	var inv invoice
 	err := row.Scan(&inv.ID, &inv.InvoiceNumber, &inv.CustomerID, &inv.CustomerName,
 		&inv.CustomerGSTIN, &inv.OrderID, &inv.InvoiceDate, &inv.DueDate, &inv.Status,
-		&inv.DisplayStatus, &inv.Currency, &inv.Subtotal, &inv.TaxTotal, &inv.RoundOff,
-		&inv.GrandTotal, &inv.CreditTotal, &inv.DebitTotal, &inv.AmountPaid, &inv.Outstanding,
+		&inv.DisplayStatus, &inv.Currency, &inv.FxRate, &inv.BaseAmount, &inv.Subtotal, &inv.TaxTotal,
+		&inv.DiscountTotal, &inv.OrderDiscountPercent, &inv.SchemeCode, &inv.SchemeDiscount,
+		&inv.FreightTotal, &inv.RoundingMode,
+		&inv.PlaceOfSupply, &inv.SupplyType,
+		&inv.CGSTTotal, &inv.SGSTTotal, &inv.IGSTTotal, &inv.CessTotal, &inv.TaxRegime,
+		&inv.TCSSection, &inv.TCSRate, &inv.TCSAmount, &inv.TemplateID,
+		&inv.RoundOff, &inv.GrandTotal, &inv.CreditTotal, &inv.DebitTotal, &inv.AmountPaid, &inv.Outstanding,
 		&inv.Notes, &inv.Terms,
 		&inv.IssuedAt, &inv.Version, &inv.CreatedAt)
 	if err != nil {
 		return inv, err
 	}
+	inv.TaxLabel = taxRegimeLabel(inv.TaxRegime)
 	inv.AmountInWords = money.AmountInWords(decimal.RequireFromString(inv.GrandTotal))
 	return inv, nil
 }
@@ -89,6 +123,7 @@ func scanInvoice(row rowScanner) (invoice, error) {
 func (a *API) loadInvoiceLines(ctx context.Context, tenantID, invoiceID string) ([]invoiceLine, error) {
 	rows, err := a.pool.Query(ctx, `
 		SELECT id, description, hsn_code, quantity::text, unit, unit_rate::text, tax_rate::text,
+		       discount_percent::text, discount_amount::text,
 		       taxable_amount::text, tax_amount::text, line_total::text
 		FROM sales_invoice_lines
 		WHERE tenant_id = $1 AND invoice_id = $2
@@ -101,7 +136,8 @@ func (a *API) loadInvoiceLines(ctx context.Context, tenantID, invoiceID string) 
 	for rows.Next() {
 		var l invoiceLine
 		if err := rows.Scan(&l.ID, &l.Description, &l.HSNCode, &l.Quantity, &l.Unit,
-			&l.UnitRate, &l.TaxRate, &l.TaxableAmount, &l.TaxAmount, &l.LineTotal); err != nil {
+			&l.UnitRate, &l.TaxRate, &l.DiscountPercent, &l.DiscountAmount,
+			&l.TaxableAmount, &l.TaxAmount, &l.LineTotal); err != nil {
 			return nil, err
 		}
 		lines = append(lines, l)
@@ -120,22 +156,32 @@ func (a *API) loadInvoice(ctx context.Context, tenantID, id string) (invoice, er
 }
 
 type invoiceLineInput struct {
-	Description string `json:"description"`
-	HSNCode     string `json:"hsn_code"`
-	Quantity    string `json:"quantity"`
-	Unit        string `json:"unit"`
-	UnitRate    string `json:"unit_rate"`
-	TaxRate     string `json:"tax_rate"`
+	Description     string `json:"description"`
+	HSNCode         string `json:"hsn_code"`
+	Quantity        string `json:"quantity"`
+	Unit            string `json:"unit"`
+	UnitRate        string `json:"unit_rate"`
+	TaxRate         string `json:"tax_rate"`
+	DiscountPercent string `json:"discount_percent"`
 }
 
 type invoiceCreateRequest struct {
-	CustomerID  string             `json:"customer_id"`
-	OrderID     string             `json:"order_id"`
-	InvoiceDate string             `json:"invoice_date"`
-	DueDate     string             `json:"due_date"`
-	Notes       string             `json:"notes"`
-	Terms       string             `json:"terms"`
-	Lines       []invoiceLineInput `json:"lines"`
+	CustomerID           string             `json:"customer_id"`
+	PlaceOfSupply        string             `json:"place_of_supply"`
+	SupplyType           string             `json:"supply_type"`
+	OrderID              string             `json:"order_id"`
+	InvoiceDate          string             `json:"invoice_date"`
+	DueDate              string             `json:"due_date"`
+	Currency             string             `json:"currency"`
+	FXRate               string             `json:"fx_rate"`
+	TemplateID           string             `json:"template_id"`
+	Notes                string             `json:"notes"`
+	Terms                string             `json:"terms"`
+	OrderDiscountPercent string             `json:"order_discount_percent"`
+	SchemeCode           string             `json:"scheme_code"`
+	FreightAmount        string             `json:"freight_amount"`
+	RoundingMode         string             `json:"rounding_mode"`
+	Lines                []invoiceLineInput `json:"lines"`
 }
 
 func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -184,6 +230,46 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 		return
 	}
 
+	// Tax regime drives whether GST splits into CGST/SGST/IGST or a single
+	// VAT/sales-tax amount applies.
+	taxRegime := strings.ToLower(strings.TrimSpace(a.tenantPreferenceString(r, tenantID, "tax.regime")))
+	if taxRegime == "" {
+		taxRegime = "india_gst"
+	}
+	if !validTaxRegime(taxRegime) {
+		taxRegime = "india_gst"
+	}
+	indiaGST := taxRegime == "india_gst"
+
+	// Place of supply drives the CGST+SGST vs IGST split. It defaults to the
+	// customer's billing state, falling back to the supplier's own state.
+	supplierState := strings.ToUpper(strings.TrimSpace(a.tenantPreferenceString(r, tenantID, "gst.state_code")))
+	placeOfSupply := strings.ToUpper(strings.TrimSpace(req.PlaceOfSupply))
+	if placeOfSupply == "" {
+		var customerState *string
+		_ = a.pool.QueryRow(r.Context(), `
+			SELECT state_code FROM customer_addresses
+			WHERE tenant_id=$1 AND customer_id=$2 AND state_code IS NOT NULL AND state_code <> ''
+			ORDER BY (address_type='billing') DESC, is_default DESC, created_at LIMIT 1`,
+			tenantID, req.CustomerID).Scan(&customerState)
+		if customerState != nil {
+			placeOfSupply = strings.ToUpper(strings.TrimSpace(*customerState))
+		}
+	}
+	if placeOfSupply == "" {
+		placeOfSupply = supplierState
+	}
+	if len(placeOfSupply) > 2 {
+		placeOfSupply = placeOfSupply[:2]
+	}
+	supplyType := strings.ToLower(strings.TrimSpace(req.SupplyType))
+	if supplyType != "intra" && supplyType != "inter" {
+		supplyType = "intra"
+		if supplierState != "" && placeOfSupply != "" && placeOfSupply != supplierState {
+			supplyType = "inter"
+		}
+	}
+
 	// An invoice can be generated from an order; order lines are copied and
 	// snapshotted at invoice creation.
 	if req.OrderID != "" {
@@ -206,6 +292,26 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 			a.fail(w, r, invalid("customer_id", "MISMATCH", "The customer does not match the selected order."))
 			return
 		}
+		var orderDiscount, orderScheme, orderFreight, orderRounding string
+		if err := a.pool.QueryRow(r.Context(), `
+			SELECT order_discount_percent::text, COALESCE(scheme_code,''), freight_total::text, rounding_mode
+			FROM sales_orders WHERE tenant_id=$1 AND id=$2`, tenantID, req.OrderID).Scan(
+			&orderDiscount, &orderScheme, &orderFreight, &orderRounding); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		if strings.TrimSpace(req.OrderDiscountPercent) == "" {
+			req.OrderDiscountPercent = orderDiscount
+		}
+		if strings.TrimSpace(req.SchemeCode) == "" {
+			req.SchemeCode = orderScheme
+		}
+		if strings.TrimSpace(req.FreightAmount) == "" {
+			req.FreightAmount = orderFreight
+		}
+		if strings.TrimSpace(req.RoundingMode) == "" {
+			req.RoundingMode = orderRounding
+		}
 		var alreadyInvoiced bool
 		if err := a.pool.QueryRow(r.Context(), `
 			SELECT EXISTS(SELECT 1 FROM sales_invoices
@@ -220,7 +326,7 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 		}
 		if len(req.Lines) == 0 {
 			rows, err := a.pool.Query(r.Context(), `
-				SELECT description, quantity::text, unit, unit_rate::text, tax_rate::text
+				SELECT description, quantity::text, unit, unit_rate::text, tax_rate::text, discount_percent::text
 				FROM sales_order_lines WHERE tenant_id = $1 AND order_id = $2 ORDER BY sort_order`,
 				tenantID, req.OrderID)
 			if err != nil {
@@ -230,7 +336,7 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 			defer rows.Close()
 			for rows.Next() {
 				var in invoiceLineInput
-				if err := rows.Scan(&in.Description, &in.Quantity, &in.Unit, &in.UnitRate, &in.TaxRate); err != nil {
+				if err := rows.Scan(&in.Description, &in.Quantity, &in.Unit, &in.UnitRate, &in.TaxRate, &in.DiscountPercent); err != nil {
 					a.fail(w, r, err)
 					return
 				}
@@ -248,17 +354,19 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 	}
 
 	type computedLine struct {
-		input   invoiceLineInput
-		qty     decimal.Decimal
-		rate    decimal.Decimal
-		taxRate decimal.Decimal
-		taxable decimal.Decimal
-		tax     decimal.Decimal
-		total   decimal.Decimal
+		input       invoiceLineInput
+		qty         decimal.Decimal
+		rate        decimal.Decimal
+		taxRate     decimal.Decimal
+		discountPct decimal.Decimal
+		gross       decimal.Decimal
+		discount    decimal.Decimal
+		taxable     decimal.Decimal
+		tax         decimal.Decimal
+		total       decimal.Decimal
 	}
 	var lines []computedLine
-	subtotal := decimal.Zero
-	taxTotal := decimal.Zero
+	var pricingLines []pricingLine
 	for _, in := range req.Lines {
 		in.Description = strings.TrimSpace(in.Description)
 		in.HSNCode = strings.TrimSpace(in.HSNCode)
@@ -294,21 +402,103 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 		}
 		// Customers marked as not GST-applicable are billed without tax,
 		// even when the line (or a copied order line) carries a tax rate.
-		if !gstApplicable {
+		if taxRegime == "no_tax" || (indiaGST && !gstApplicable) {
 			taxRate = decimal.Zero
 			in.TaxRate = "0"
 		}
-		taxable := qty.Mul(rate)
+		discountPct := decimal.Zero
+		if strings.TrimSpace(in.DiscountPercent) != "" {
+			discountPct, err = parseDecimal(in.DiscountPercent, "discount_percent", decimal.Zero, decimal.NewFromInt(100), true)
+			if err != nil {
+				a.fail(w, r, err)
+				return
+			}
+		}
+		gross := qty.Mul(rate)
+		discount := gross.Mul(discountPct).Div(decimal.NewFromInt(100))
+		taxable := gross.Sub(discount)
 		tax := taxable.Mul(taxRate).Div(decimal.NewFromInt(100))
 		total := taxable.Add(tax)
-		subtotal = subtotal.Add(taxable)
-		taxTotal = taxTotal.Add(tax)
-		lines = append(lines, computedLine{input: in, qty: qty, rate: rate, taxRate: taxRate, taxable: taxable, tax: tax, total: total})
+		pricingLines = append(pricingLines, pricingLine{Gross: gross, Discount: discount, Taxable: taxable, Tax: tax})
+		lines = append(lines, computedLine{input: in, qty: qty, rate: rate, taxRate: taxRate,
+			discountPct: discountPct, gross: gross, discount: discount, taxable: taxable, tax: tax, total: total})
 	}
-	rawTotal := subtotal.Add(taxTotal)
-	grandTotal := rawTotal.Round(0)
-	roundOff := grandTotal.Sub(rawTotal)
+	orderDiscountPct := decimal.Zero
+	if strings.TrimSpace(req.OrderDiscountPercent) != "" {
+		orderDiscountPct, err = parseDecimal(req.OrderDiscountPercent, "order_discount_percent", decimal.Zero, decimal.NewFromInt(100), true)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+	}
+	freight := decimal.Zero
+	if strings.TrimSpace(req.FreightAmount) != "" {
+		freight, err = parseDecimal(req.FreightAmount, "freight_amount", decimal.Zero, decimal.NewFromInt(1_000_000_000_000), true)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+	}
+	roundingMode := strings.ToLower(strings.TrimSpace(req.RoundingMode))
+	if roundingMode == "" {
+		roundingMode = "nearest"
+	}
+	scheme, err := a.resolveDiscountScheme(r, tenantID, req.SchemeCode)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	totals, err := computePricing(pricingLines, orderDiscountPct, scheme, freight, roundingMode)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	subtotal := totals.Subtotal
+	taxTotal := totals.TaxTotal
+	grandTotal := totals.GrandTotal
+	roundOff := totals.RoundOff
 
+	cgstTotal, sgstTotal, igstTotal := decimal.Zero, decimal.Zero, decimal.Zero
+	if indiaGST {
+		if supplyType == "inter" {
+			igstTotal = taxTotal
+		} else {
+			cgstTotal = taxTotal.Div(decimal.NewFromInt(2))
+			sgstTotal = taxTotal.Sub(cgstTotal)
+		}
+	}
+
+	currency := strings.ToUpper(strings.TrimSpace(req.Currency))
+	if currency == "" {
+		currency = p.ActiveTenant.Currency
+	}
+	if len(currency) != 3 {
+		a.fail(w, r, invalid("currency", "INVALID", "Currency must be a three-letter code."))
+		return
+	}
+	fxRate := decimal.NewFromInt(1)
+	if strings.TrimSpace(req.FXRate) != "" {
+		fxRate, err = parseDecimal(req.FXRate, "fx_rate", decimal.Zero, decimal.NewFromInt(1_000_000), false)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+	}
+	baseAmount := grandTotal.Mul(fxRate)
+	templateID := strings.TrimSpace(req.TemplateID)
+	if templateID == "" {
+		_ = a.pool.QueryRow(r.Context(), `
+			SELECT id::text FROM invoice_templates WHERE tenant_id=$1 AND is_default LIMIT 1`,
+			tenantID).Scan(&templateID)
+	} else {
+		var exists bool
+		if err := a.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM invoice_templates WHERE tenant_id=$1 AND id=$2)`,
+			tenantID, templateID).Scan(&exists); err != nil || !exists {
+			a.fail(w, r, invalid("template_id", "NOT_FOUND", "Invoice template was not found."))
+			return
+		}
+	}
 	var invoiceID, invoiceNumber string
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		number, err := numbering.Next(r.Context(), tx, tenantID, "invoice", "INV-", 5)
@@ -323,13 +513,21 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO sales_invoices
 				(tenant_id, invoice_number, customer_id, order_id, invoice_date, due_date, status,
-				 currency, customer_name, customer_gstin, subtotal, tax_total, round_off, grand_total,
-				 notes, terms, created_by)
-			VALUES ($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+				 currency, fx_rate, base_amount, customer_name, customer_gstin, subtotal, tax_total,
+				 discount_total, order_discount_percent, scheme_code, scheme_discount, freight_total, rounding_mode,
+				 place_of_supply, supply_type, cgst_total, sgst_total, igst_total, cess_total,
+				 tax_regime, template_id, round_off, grand_total, notes, terms, created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,'draft',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,NULLIF($27,'')::uuid,$28,$29,$30,$31,$32)
 			RETURNING id`,
-			tenantID, number, req.CustomerID, orderID, invoiceDate, dueDate, p.ActiveTenant.Currency,
+			tenantID, number, req.CustomerID, orderID, invoiceDate, dueDate, currency,
+			fxRate.StringFixed(6), baseAmount.StringFixed(4),
 			customerName, customerGSTIN, subtotal.StringFixed(4), taxTotal.StringFixed(4),
-			roundOff.StringFixed(4), grandTotal.StringFixed(4), nullIfEmpty(req.Notes), nullIfEmpty(req.Terms), p.User.ID,
+			totals.DiscountTotal.StringFixed(4), orderDiscountPct.StringFixed(4),
+			nullIfEmpty(schemeCode(req.SchemeCode)), totals.SchemeDiscount.StringFixed(4),
+			freight.StringFixed(4), roundingMode,
+			nullIfEmpty(placeOfSupply), supplyType,
+			cgstTotal.StringFixed(4), sgstTotal.StringFixed(4), igstTotal.StringFixed(4), "0.0000",
+			taxRegime, templateID, roundOff.StringFixed(4), grandTotal.StringFixed(4), nullIfEmpty(req.Notes), nullIfEmpty(req.Terms), p.User.ID,
 		).Scan(&invoiceID); err != nil {
 			return err
 		}
@@ -337,10 +535,11 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO sales_invoice_lines
 					(tenant_id, invoice_id, description, hsn_code, quantity, unit, unit_rate, tax_rate,
-					 taxable_amount, tax_amount, line_total, sort_order)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+					 discount_percent, discount_amount, taxable_amount, tax_amount, line_total, sort_order)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
 				tenantID, invoiceID, l.input.Description, nullIfEmpty(l.input.HSNCode), l.qty.String(),
-				l.input.Unit, l.rate.String(), l.taxRate.String(), l.taxable.StringFixed(4),
+				l.input.Unit, l.rate.String(), l.taxRate.String(), l.discountPct.StringFixed(4),
+				l.discount.StringFixed(4), l.taxable.StringFixed(4),
 				l.tax.StringFixed(4), l.total.StringFixed(4), i,
 			); err != nil {
 				return err
@@ -580,6 +779,7 @@ type receipt struct {
 	Reference     *string             `json:"reference,omitempty"`
 	Notes         *string             `json:"notes,omitempty"`
 	Status        string              `json:"status"`
+	IsAdvance     bool                `json:"is_advance"`
 	CreatedAt     time.Time           `json:"created_at"`
 	Allocations   []receiptAllocation `json:"allocations,omitempty"`
 }
@@ -588,14 +788,14 @@ const receiptSelect = `
 	SELECT r.id, r.receipt_number, r.customer_id, c.name, r.receipt_date::text,
 	       r.amount::text, COALESCE((SELECT sum(a.amount) FROM receipt_allocations a
 	           WHERE a.tenant_id = r.tenant_id AND a.receipt_id = r.id),0)::text,
-	       r.method, r.reference, r.notes, r.status, r.created_at
+	       r.method, r.reference, r.notes, r.status, r.is_advance, r.created_at
 	FROM customer_receipts r
 	JOIN customers c ON c.tenant_id = r.tenant_id AND c.id = r.customer_id`
 
 func scanReceipt(row rowScanner) (receipt, error) {
 	var rc receipt
 	err := row.Scan(&rc.ID, &rc.ReceiptNumber, &rc.CustomerID, &rc.CustomerName, &rc.ReceiptDate,
-		&rc.Amount, &rc.Allocated, &rc.Method, &rc.Reference, &rc.Notes, &rc.Status, &rc.CreatedAt)
+		&rc.Amount, &rc.Allocated, &rc.Method, &rc.Reference, &rc.Notes, &rc.Status, &rc.IsAdvance, &rc.CreatedAt)
 	if err != nil {
 		return rc, err
 	}
@@ -637,9 +837,11 @@ type allocationInput struct {
 }
 
 type receiptCreateRequest struct {
+	Advance     bool              `json:"advance"`
 	CustomerID  string            `json:"customer_id"`
 	ReceiptDate string            `json:"receipt_date"`
 	Amount      string            `json:"amount"`
+	FXRate      string            `json:"fx_rate"`
 	Method      string            `json:"method"`
 	Reference   string            `json:"reference"`
 	Notes       string            `json:"notes"`
@@ -724,8 +926,21 @@ func (a *API) handleCreateReceipt(w http.ResponseWriter, r *http.Request, p iden
 		a.fail(w, r, invalid("allocations", "OVER_ALLOCATED", "Allocations cannot exceed the receipt amount."))
 		return
 	}
+	if req.Advance && totalAllocated.GreaterThan(decimal.Zero) {
+		a.fail(w, r, invalid("allocations", "INVALID", "An advance receipt cannot be allocated at creation."))
+		return
+	}
 
 	tenantID := p.ActiveTenant.ID
+	fxRate := decimal.NewFromInt(1)
+	if strings.TrimSpace(req.FXRate) != "" {
+		fxRate, err = parseDecimal(req.FXRate, "fx_rate", decimal.Zero, decimal.NewFromInt(1_000_000), false)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+	}
+	baseAmount := amount.Mul(fxRate)
 	var receiptID, receiptNumber string
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		number, err := numbering.Next(r.Context(), tx, tenantID, "receipt", "RCP-", 5)
@@ -735,11 +950,13 @@ func (a *API) handleCreateReceipt(w http.ResponseWriter, r *http.Request, p iden
 		receiptNumber = number
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO customer_receipts
-				(tenant_id, receipt_number, customer_id, receipt_date, amount, method, reference, notes, status, created_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'posted',$9)
+				(tenant_id, receipt_number, customer_id, receipt_date, amount, fx_rate, base_amount,
+				 method, reference, notes, status, is_advance, created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'posted',$11,$12)
 			RETURNING id`,
-			tenantID, number, req.CustomerID, date, amount.StringFixed(4), req.Method,
-			nullIfEmpty(req.Reference), nullIfEmpty(req.Notes), p.User.ID,
+			tenantID, number, req.CustomerID, date, amount.StringFixed(4),
+			fxRate.StringFixed(6), baseAmount.StringFixed(4), req.Method,
+			nullIfEmpty(req.Reference), nullIfEmpty(req.Notes), req.Advance, p.User.ID,
 		).Scan(&receiptID); err != nil {
 			return err
 		}

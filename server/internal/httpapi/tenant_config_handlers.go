@@ -20,7 +20,17 @@ var allowedTenantPreferences = map[string]string{
 	"production.entry_requires_worker":  "bool",
 	"billing.invoice_terms":             "string",
 	"billing.invoice_footer":            "string",
+	"gst.state_code":                    "string",
+	"gst.einvoice_provider":             "string",
+	"gst.einvoice_client_id":            "string",
+	"gst.einvoice_client_secret":        "string",
+	"gst.eway_provider":                 "string",
+	"gst.eway_api_key":                  "string",
+	"gst.callback_secret":               "string",
 	"notifications.digest":              "enum:daily,weekly,never",
+	"ui.locale":                         "enum:en,hi,ta,gu",
+	"tax.regime":                        "enum:india_gst,uae_vat,uk_vat,eu_vat,us_sales_tax,no_tax",
+	"inventory.variance_threshold":      "string",
 }
 
 func (a *API) handleGetTenantPreferences(w http.ResponseWriter, r *http.Request, p identity.Principal) {

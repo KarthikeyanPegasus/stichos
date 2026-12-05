@@ -14,6 +14,7 @@ import (
 	"github.com/sewio/sewio/internal/audit"
 	"github.com/sewio/sewio/internal/database"
 	"github.com/sewio/sewio/internal/identity"
+	"github.com/sewio/sewio/internal/metering"
 	"github.com/sewio/sewio/internal/numbering"
 )
 
@@ -84,6 +85,10 @@ type supplierRequest struct {
 
 func (a *API) handleCreateSupplier(w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "suppliers.create") {
+		return
+	}
+	if err := a.checkUsageEntitlement(r.Context(), p.ActiveTenant.ID, metering.Records, 1); err != nil {
+		a.fail(w, r, err)
 		return
 	}
 	var req supplierRequest
@@ -537,9 +542,9 @@ func (a *API) handlePurchaseOrderAction(w http.ResponseWriter, r *http.Request, 
 		a.fail(w, r, errNotFound)
 		return
 	}
-	var current string
-	if err := a.pool.QueryRow(r.Context(), `SELECT status FROM purchase_orders WHERE tenant_id=$1 AND id=$2`,
-		p.ActiveTenant.ID, id).Scan(&current); err != nil {
+	var current, grandTotalRaw string
+	if err := a.pool.QueryRow(r.Context(), `SELECT status, grand_total::text FROM purchase_orders WHERE tenant_id=$1 AND id=$2`,
+		p.ActiveTenant.ID, id).Scan(&current, &grandTotalRaw); err != nil {
 		if err == pgx.ErrNoRows {
 			a.fail(w, r, errNotFound)
 			return
@@ -570,6 +575,16 @@ func (a *API) handlePurchaseOrderAction(w http.ResponseWriter, r *http.Request, 
 		a.fail(w, r, invalid("status", "INVALID_TRANSITION", "Purchase order cannot move to "+action+" from "+current+"."))
 		return
 	}
+	if action == "approve" && current == "pending_approval" {
+		var steps int
+		_ = a.pool.QueryRow(r.Context(), `
+			SELECT count(*) FROM purchase_order_approvals
+			WHERE tenant_id=$1 AND purchase_order_id=$2`, p.ActiveTenant.ID, id).Scan(&steps)
+		if steps > 0 {
+			a.handlePurchaseApprovalStep(w, r, p, current)
+			return
+		}
+	}
 	tenantID := p.ActiveTenant.ID
 	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		set := "status=$3, version=version+1"
@@ -580,6 +595,12 @@ func (a *API) handlePurchaseOrderAction(w http.ResponseWriter, r *http.Request, 
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE purchase_orders SET `+set+` WHERE tenant_id=$1 AND id=$2`, args...); err != nil {
 			return err
+		}
+		if next == "pending_approval" {
+			if err := a.createPurchaseApprovalSteps(r.Context(), tx, tenantID, id,
+				decimal.RequireFromString(grandTotalRaw)); err != nil {
+				return err
+			}
 		}
 		return audit.Record(r.Context(), tx, audit.Entry{
 			TenantID: &tenantID, ActorUserID: &p.User.ID,

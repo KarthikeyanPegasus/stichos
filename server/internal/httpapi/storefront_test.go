@@ -121,8 +121,11 @@ func TestStorefrontSettingsAndPublicOrder(t *testing.T) {
 		"customer": map[string]string{
 			"name": "Meena Buyer", "email": "meena@example.test", "phone": "9876543210", "company": "Meena Apparel",
 		},
-		"lines": []map[string]string{{"product_id": productID, "quantity": "20"}},
-		"notes": "Please use the darker shade.",
+		"lines":              []map[string]string{{"product_id": productID, "quantity": "20"}},
+		"notes":              "Please use the darker shade.",
+		"customer_po_number": "MEENA-PO-101",
+		"delivery_address":   "Unit 4, SIDCO, Tiruppur",
+		"shipping_terms":     "Ex-works",
 	})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("public order: %d %s", resp.StatusCode, body)
@@ -139,6 +142,16 @@ func TestStorefrontSettingsAndPublicOrder(t *testing.T) {
 	}
 	if orderOut.Data.OrderNumber == "" || orderOut.Data.Status != "draft" || orderOut.Data.GrandTotal != "5250.00" {
 		t.Fatalf("unexpected public order: %+v", orderOut.Data)
+	}
+
+	// The same customer PO cannot be submitted twice.
+	resp, body = env.do(t, http.MethodPost, "/api/v1/public/storefront/"+slug+"/orders", "", map[string]any{
+		"customer":           map[string]string{"name": "Meena Buyer", "email": "meena@example.test"},
+		"lines":              []map[string]string{{"product_id": productID, "quantity": "20"}},
+		"customer_po_number": "MEENA-PO-101",
+	})
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("duplicate public PO = %d, want 422: %s", resp.StatusCode, body)
 	}
 
 	var customers int

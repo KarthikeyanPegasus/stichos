@@ -16,6 +16,7 @@ export function AuthScreen({ config, onAuthenticated, tenantName, loginOnly = fa
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [businessName, setBusinessName] = useState("");
+  const [referralCode, setReferralCode] = useState(() => new URLSearchParams(window.location.search).get("ref") ?? "");
   const [error, setError] = useState<string | null>(
     new URLSearchParams(window.location.search).get("error") === "sso_failed"
       ? "Google sign-in could not be completed. Please try again."
@@ -32,7 +33,7 @@ export function AuthScreen({ config, onAuthenticated, tenantName, loginOnly = fa
       const result =
         mode === "login"
           ? await api.login(email, password)
-          : await api.register({ email, password, display_name: displayName, business_name: businessName });
+          : await api.register({ email, password, display_name: displayName, business_name: businessName, referral_code: referralCode || undefined });
       onAuthenticated(result.data);
     } catch (err) {
       if (err instanceof ApiError) {
@@ -101,6 +102,14 @@ export function AuthScreen({ config, onAuthenticated, tenantName, loginOnly = fa
                     placeholder="Owner name"
                     autoComplete="name"
                     required
+                  />
+                </label>
+                <label>
+                  Referral code (optional)
+                  <input
+                    value={referralCode}
+                    onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+                    placeholder="PARTNER10"
                   />
                 </label>
               </>

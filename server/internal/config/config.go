@@ -20,6 +20,7 @@ type Config struct {
 	RedisURL                 string
 	CacheTTL                 time.Duration
 	FrontendURL              string
+	StorefrontURL            string
 	AllowedOrigin            []string
 	SessionTTL               time.Duration
 	CookieSecure             bool
@@ -39,6 +40,9 @@ type Config struct {
 	WhatsAppWebhookURL       string
 	WhatsAppToken            string
 	PlatformAdminEmails      []string
+	PlatformGSTStateCode     string
+	AlertWebhookURL          string
+	AlertWebhookSecret       string
 
 	GoogleClientID     string
 	GoogleClientSecret string
@@ -111,6 +115,17 @@ func Load() (Config, error) {
 		return Config{}, errors.New("INTEGRATION_ENCRYPTION_KEY is required in production")
 	}
 
+	exposeDevTokens := env != "production"
+	if raw := os.Getenv("EXPOSE_DEV_TOKENS"); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid EXPOSE_DEV_TOKENS: %w", err)
+		}
+		if env != "production" {
+			exposeDevTokens = v
+		}
+	}
+
 	cacheTTL := 20 * time.Second
 	if raw := os.Getenv("CACHE_TTL_SECONDS"); raw != "" {
 		seconds, err := strconv.Atoi(raw)
@@ -127,15 +142,29 @@ func Load() (Config, error) {
 		RedisURL:                 os.Getenv("REDIS_URL"),
 		CacheTTL:                 cacheTTL,
 		FrontendURL:              strings.TrimRight(frontend, "/"),
+		StorefrontURL:            strings.TrimRight(getenv("STOREFRONT_URL", "http://order.localhost:5173"), "/"),
 		AllowedOrigin:            origins,
 		SessionTTL:               sessionTTL,
 		CookieSecure:             secure,
 		CookieDomain:             strings.TrimSpace(os.Getenv("COOKIE_DOMAIN")),
 		AllowSignup:              allowSignup,
 		UploadDir:                getenv("UPLOAD_DIR", "./uploads"),
-		ExposeDevTokens:          env != "production",
+		ExposeDevTokens:          exposeDevTokens,
+		MalwareScanCommand:       strings.TrimSpace(os.Getenv("MALWARE_SCAN_COMMAND")),
 		IntegrationEncryptionKey: integrationKey,
+		SMTPHost:                 strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		SMTPPort:                 getenv("SMTP_PORT", "587"),
+		SMTPUser:                 os.Getenv("SMTP_USER"),
+		SMTPPass:                 os.Getenv("SMTP_PASS"),
+		SMTPFrom:                 strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		SMSWebhookURL:            strings.TrimSpace(os.Getenv("SMS_WEBHOOK_URL")),
+		SMSToken:                 os.Getenv("SMS_TOKEN"),
+		WhatsAppWebhookURL:       strings.TrimSpace(os.Getenv("WHATSAPP_WEBHOOK_URL")),
+		WhatsAppToken:            os.Getenv("WHATSAPP_TOKEN"),
 		PlatformAdminEmails:      splitList(os.Getenv("PLATFORM_ADMIN_EMAILS")),
+		PlatformGSTStateCode:     getenv("PLATFORM_GST_STATE_CODE", "33"),
+		AlertWebhookURL:          os.Getenv("ALERT_WEBHOOK_URL"),
+		AlertWebhookSecret:       os.Getenv("ALERT_WEBHOOK_SECRET"),
 		GoogleClientID:           os.Getenv("GOOGLE_CLIENT_ID"),
 		GoogleClientSecret:       os.Getenv("GOOGLE_CLIENT_SECRET"),
 		GoogleRedirectURL:        getenv("GOOGLE_REDIRECT_URL", "http://localhost:8080/api/v1/auth/google/callback"),

@@ -37,6 +37,9 @@ func TestOrdersCalendarDeliveriesAndBilling(t *testing.T) {
 		"received_date":          received,
 		"promised_delivery_date": promised,
 		"priority":               "high",
+		"customer_po_number":     "BUYER-PO-77",
+		"delivery_address":       "Plot 14, SIDCO, Tiruppur",
+		"shipping_terms":         "Ex-works Tiruppur",
 		"lines": []map[string]string{{
 			"description": "40s winding cone service", "quantity": "100", "unit": "kg",
 			"unit_rate": "12.00", "tax_rate": "5",
@@ -61,6 +64,25 @@ func TestOrdersCalendarDeliveriesAndBilling(t *testing.T) {
 	}
 	if len(order.Lines) != 1 {
 		t.Fatalf("order lines = %d, want 1", len(order.Lines))
+	}
+	if order.CustomerPONumber == nil || *order.CustomerPONumber != "BUYER-PO-77" ||
+		order.DeliveryAddress == nil || *order.DeliveryAddress != "Plot 14, SIDCO, Tiruppur" {
+		t.Fatalf("order references not saved: %+v", order)
+	}
+
+	// A duplicate customer PO and an overlapping line produce warnings but do not block.
+	resp, body = env.do(t, http.MethodPost, "/api/v1/orders", token, map[string]any{
+		"customer_id":            customerID,
+		"received_date":          received,
+		"promised_delivery_date": promised,
+		"customer_po_number":     "BUYER-PO-77",
+		"lines": []map[string]string{{
+			"description": "40s winding cone service", "quantity": "100", "unit": "kg",
+			"unit_rate": "12.00", "tax_rate": "5",
+		}},
+	})
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(string(body), "BUYER-PO-77") {
+		t.Fatalf("duplicate warning: %d %s", resp.StatusCode, body)
 	}
 
 	// Date validation.

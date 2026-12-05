@@ -63,3 +63,70 @@ func TestSubscriptionLifecycleWorker(t *testing.T) {
 		t.Fatalf("suspended tenant access = %d", resp.StatusCode)
 	}
 }
+
+func TestSubscriptionRenewalDunningAndCancellation(t *testing.T) {
+	env := newTestEnv(t, nil, nil)
+	reg := env.register(t, "renewal@sewio.test", "SuperSecret123", "Renewal Owner", "Renewal Works")
+	ctx := t.Context()
+	tenantID := reg.Data.ActiveTenant.ID
+	token := reg.Data.SessionToken
+
+	if _, err := env.pool.Exec(ctx, `
+		UPDATE subscriptions SET status='active', period_end=now()-interval '1 day', cancel_at_period_end=false
+		WHERE tenant_id=$1`, tenantID); err != nil {
+		t.Fatalf("prepare renewal: %v", err)
+	}
+	worker := scheduler.NewLifecycleWorker(env.pool)
+	if err := worker.ProcessOnce(ctx); err != nil {
+		t.Fatalf("renewal run: %v", err)
+	}
+	var status string
+	if err := env.pool.QueryRow(ctx, `SELECT status FROM subscriptions WHERE tenant_id=$1`, tenantID).Scan(&status); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if status != "past_due" {
+		t.Fatalf("renewal status = %s, want past_due", status)
+	}
+	var invoices, notifications int
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM subscription_invoices WHERE tenant_id=$1 AND status='issued'`, tenantID).Scan(&invoices); err != nil {
+		t.Fatalf("invoice: %v", err)
+	}
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE tenant_id=$1 AND event_key='subscription.payment_due'`, tenantID).Scan(&notifications); err != nil {
+		t.Fatalf("notifications: %v", err)
+	}
+	if invoices != 1 || notifications == 0 {
+		t.Fatalf("renewal invoices=%d notifications=%d", invoices, notifications)
+	}
+
+	resp, body := env.do(t, http.MethodPost, "/api/v1/settings/subscription/cancel", token, map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("cancel: %d %s", resp.StatusCode, body)
+	}
+	var cancelAtEnd bool
+	_ = env.pool.QueryRow(ctx, `SELECT cancel_at_period_end FROM subscriptions WHERE tenant_id=$1`, tenantID).Scan(&cancelAtEnd)
+	if !cancelAtEnd {
+		t.Fatal("cancellation not scheduled")
+	}
+	resp, body = env.do(t, http.MethodPost, "/api/v1/settings/subscription/resume", token, map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("resume: %d %s", resp.StatusCode, body)
+	}
+	_ = env.pool.QueryRow(ctx, `SELECT cancel_at_period_end FROM subscriptions WHERE tenant_id=$1`, tenantID).Scan(&cancelAtEnd)
+	if cancelAtEnd {
+		t.Fatal("cancellation not reversed")
+	}
+
+	// A future period end with cancellation scheduled becomes cancelled.
+	if _, err := env.pool.Exec(ctx, `
+		UPDATE subscriptions SET status='active', period_end=now()-interval '1 hour', cancel_at_period_end=true
+		WHERE tenant_id=$1`, tenantID); err != nil {
+		t.Fatalf("prepare cancel: %v", err)
+	}
+	if err := worker.ProcessOnce(ctx); err != nil {
+		t.Fatalf("cancel run: %v", err)
+	}
+	_ = env.pool.QueryRow(ctx, `SELECT status FROM subscriptions WHERE tenant_id=$1`, tenantID).Scan(&status)
+	if status != "cancelled" {
+		t.Fatalf("cancel status = %s, want cancelled", status)
+	}
+}

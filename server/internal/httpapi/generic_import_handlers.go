@@ -46,6 +46,11 @@ func (a *API) handleGenericImport(w http.ResponseWriter, r *http.Request, princi
 	for i, h := range records[0] {
 		headers[strings.ToLower(strings.TrimSpace(h))] = i
 	}
+	mapping, err := parseImportMapping(r)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
 	type rowData struct {
 		rowNumber  int
 		source     map[string]string
@@ -59,12 +64,7 @@ func (a *API) handleGenericImport(w http.ResponseWriter, r *http.Request, princi
 		if len(record) == 0 || (len(record) == 1 && strings.TrimSpace(record[0]) == "") {
 			continue
 		}
-		source := map[string]string{}
-		for key, idx := range headers {
-			if idx < len(record) {
-				source[key] = strings.TrimSpace(record[idx])
-			}
-		}
+		source := importRowSource(headers, record, mapping)
 		normalized, msg := validateGenericImportRow(importType, source)
 		status := "valid"
 		if msg != "" {
@@ -88,9 +88,10 @@ func (a *API) handleGenericImport(w http.ResponseWriter, r *http.Request, princi
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO import_jobs
-				(tenant_id, import_type, file_name, status, total_rows, valid_rows, error_rows, created_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-			tenantID, importType, header.Filename, jobStatus, len(rows), valid, failed, principal.User.ID).Scan(&jobID); err != nil {
+				(tenant_id, import_type, file_name, status, total_rows, valid_rows, error_rows, column_mapping, created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+			tenantID, importType, header.Filename, jobStatus, len(rows), valid, failed,
+			mappingJSON(mapping), principal.User.ID).Scan(&jobID); err != nil {
 			return err
 		}
 		for _, row := range rows {
@@ -333,21 +334,22 @@ func (a *API) confirmGenericImport(r *http.Request, p identity.Principal, jobID,
 		rows.Close()
 		for _, item := range list {
 			var err error
+			var entityID string
 			switch importType {
 			case "suppliers":
-				err = insertImportedSupplier(r, tx, tenantID, p, item.data)
+				entityID, err = insertImportedSupplier(r, tx, tenantID, p, item.data)
 			case "products":
-				err = insertImportedProduct(r, tx, tenantID, p, item.data)
+				entityID, err = insertImportedProduct(r, tx, tenantID, p, item.data)
 			case "materials":
-				err = insertImportedMaterial(r, tx, tenantID, p, item.data)
+				entityID, err = insertImportedMaterial(r, tx, tenantID, p, item.data)
 			case "orders":
-				err = insertImportedOrder(r, tx, tenantID, p, item.data)
+				entityID, err = insertImportedOrder(r, tx, tenantID, p, item.data)
 			case "invoices":
-				err = insertImportedInvoice(r, tx, tenantID, p, item.data)
+				entityID, err = insertImportedInvoice(r, tx, tenantID, p, item.data)
 			case "goods_receipts":
-				err = insertImportedGoodsReceipt(r, tx, tenantID, p, item.data)
+				entityID, err = insertImportedGoodsReceipt(r, tx, tenantID, p, item.data)
 			case "opening_stock":
-				err = insertImportedOpeningStock(r, tx, tenantID, p, item.data)
+				entityID, err = insertImportedOpeningStock(r, tx, tenantID, p, item.data)
 			default:
 				err = invalid("type", "INVALID", "Unsupported import type.")
 			}
@@ -367,6 +369,11 @@ func (a *API) confirmGenericImport(r *http.Request, p identity.Principal, jobID,
 				UPDATE import_job_rows SET status='imported' WHERE tenant_id=$1 AND id=$2`,
 				tenantID, item.id); err != nil {
 				return err
+			}
+			if entityID != "" {
+				if err := recordImportEntity(r, tx, tenantID, jobID, item.id, importType, entityID); err != nil {
+					return err
+				}
 			}
 			imported++
 		}
@@ -389,39 +396,41 @@ func (a *API) confirmGenericImport(r *http.Request, p identity.Principal, jobID,
 	return imported, failed, err
 }
 
-func insertImportedSupplier(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) error {
+func insertImportedSupplier(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) (string, error) {
 	code, _ := data["code"].(string)
 	if code == "" {
 		generated, err := numbering.Next(r.Context(), tx, tenantID, "supplier", "SUP-", 5)
 		if err != nil {
-			return err
+			return "", err
 		}
 		code = generated
 	}
 	terms, _ := data["payment_terms_days"].(float64)
-	_, err := tx.Exec(r.Context(), `
+	var id string
+	err := tx.QueryRow(r.Context(), `
 		INSERT INTO suppliers (tenant_id, code, name, phone, email, gstin, payment_terms_days, created_by)
-		VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,$8)`,
-		tenantID, code, data["name"], data["phone"], data["email"], data["gstin"], int(terms), p.User.ID)
-	return err
+		VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),$7,$8) RETURNING id`,
+		tenantID, code, data["name"], data["phone"], data["email"], data["gstin"], int(terms), p.User.ID).Scan(&id)
+	return id, err
 }
 
-func insertImportedProduct(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) error {
+func insertImportedProduct(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) (string, error) {
 	var unitID *string
 	if code, _ := data["unit_code"].(string); code != "" {
 		_ = tx.QueryRow(r.Context(), `SELECT id FROM units_of_measure WHERE tenant_id=$1 AND code=$2`,
 			tenantID, code).Scan(&unitID)
 	}
-	_, err := tx.Exec(r.Context(), `
+	var id string
+	err := tx.QueryRow(r.Context(), `
 		INSERT INTO products (tenant_id, sku, name, product_type, description, base_unit_id,
 		 default_sale_rate, default_tax_rate, created_by)
-		VALUES ($1,$2,$3,$4,NULLIF($5,''),$6,NULLIF($7,'')::numeric,$8,$9)`,
+		VALUES ($1,$2,$3,$4,NULLIF($5,''),$6,NULLIF($7,'')::numeric,$8,$9) RETURNING id`,
 		tenantID, data["sku"], data["name"], data["product_type"], data["description"], unitID,
-		data["default_sale_rate"], data["default_tax_rate"], p.User.ID)
-	return err
+		data["default_sale_rate"], data["default_tax_rate"], p.User.ID).Scan(&id)
+	return id, err
 }
 
-func insertImportedMaterial(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) error {
+func insertImportedMaterial(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) (string, error) {
 	var unitID *string
 	if code, _ := data["unit_code"].(string); code != "" {
 		_ = tx.QueryRow(r.Context(), `SELECT id FROM units_of_measure WHERE tenant_id=$1 AND code=$2`,
@@ -433,29 +442,30 @@ func insertImportedMaterial(r *http.Request, tx pgx.Tx, tenantID string, p ident
 		}
 		return fallback
 	}
-	_, err := tx.Exec(r.Context(), `
+	var id string
+	err := tx.QueryRow(r.Context(), `
 		INSERT INTO materials (tenant_id, code, name, base_unit_id, tracking_mode,
 		 reorder_level, reorder_quantity, standard_cost, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
 		tenantID, data["code"], data["name"], unitID, data["tracking_mode"],
-		value("reorder_level", "0"), value("reorder_quantity", "0"), value("standard_cost", "0"), p.User.ID)
-	return err
+		value("reorder_level", "0"), value("reorder_quantity", "0"), value("standard_cost", "0"), p.User.ID).Scan(&id)
+	return id, err
 }
 
-func insertImportedOpeningStock(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) error {
+func insertImportedOpeningStock(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) (string, error) {
 	var materialID, locationID string
 	if err := tx.QueryRow(r.Context(), `SELECT id FROM materials WHERE tenant_id=$1 AND code=$2`,
 		tenantID, data["material_code"]).Scan(&materialID); err != nil {
-		return invalid("material_code", "NOT_FOUND", "Material code was not found.")
+		return "", invalid("material_code", "NOT_FOUND", "Material code was not found.")
 	}
 	if err := tx.QueryRow(r.Context(), `SELECT id FROM warehouses WHERE tenant_id=$1 AND code=$2`,
 		tenantID, data["location_code"]).Scan(&locationID); err != nil {
-		return invalid("location_code", "NOT_FOUND", "Warehouse code was not found.")
+		return "", invalid("location_code", "NOT_FOUND", "Warehouse code was not found.")
 	}
 	lotNumber, _ := data["lot_number"].(string)
 	lotID, err := resolveLot(r.Context(), tx, tenantID, materialID, lotNumber)
 	if err != nil {
-		return err
+		return "", err
 	}
 	qty := decimal.RequireFromString(data["quantity"].(string))
 	cost := decimal.Zero
@@ -464,7 +474,7 @@ func insertImportedOpeningStock(r *http.Request, tx pgx.Tx, tenantID string, p i
 	}
 	number, err := numbering.Next(r.Context(), tx, tenantID, "inventory_txn", "TXN-", 6)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var txnID string
 	if err := tx.QueryRow(r.Context(), `
@@ -473,14 +483,14 @@ func insertImportedOpeningStock(r *http.Request, tx pgx.Tx, tenantID string, p i
 			 notes, posted_at, posted_by)
 		VALUES ($1,$2,'opening',CURRENT_DATE,'import','Opening stock import',now(),$3) RETURNING id`,
 		tenantID, number, p.User.ID).Scan(&txnID); err != nil {
-		return err
+		return "", err
 	}
 	onHand, reserved, err := lockBalance(r.Context(), tx, tenantID, materialID, locationID, lotID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := setBalance(r.Context(), tx, tenantID, materialID, locationID, lotID, onHand.Add(qty), reserved); err != nil {
-		return err
+		return "", err
 	}
 	_, err = tx.Exec(r.Context(), `
 		INSERT INTO inventory_transaction_lines
@@ -489,21 +499,21 @@ func insertImportedOpeningStock(r *http.Request, tx pgx.Tx, tenantID string, p i
 		VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,'opening')`,
 		tenantID, txnID, materialID, lotID, locationID, qty.String(), cost.StringFixed(4),
 		cost.Mul(qty).StringFixed(4))
-	return err
+	return txnID, err
 }
 
-func insertImportedOrder(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) error {
+func insertImportedOrder(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) (string, error) {
 	customerCode, _ := data["customer_code"].(string)
 	var customerID string
 	if err := tx.QueryRow(r.Context(), `SELECT id FROM customers WHERE tenant_id=$1 AND code=$2`,
 		tenantID, customerCode).Scan(&customerID); err != nil {
-		return invalid("customer_code", "NOT_FOUND", "Customer code "+customerCode+" was not found.")
+		return "", invalid("customer_code", "NOT_FOUND", "Customer code "+customerCode+" was not found.")
 	}
 	number, _ := data["order_number"].(string)
 	if number == "" {
 		generated, err := numbering.Next(r.Context(), tx, tenantID, "order", "ORD-", 5)
 		if err != nil {
-			return err
+			return "", err
 		}
 		number = generated
 	}
@@ -527,7 +537,7 @@ func insertImportedOrder(r *http.Request, tx pgx.Tx, tenantID string, p identity
 		VALUES ($1,$2,$3,$4,$5,'confirmed',$6,$7,$8,$9,$10,$11,$11) RETURNING id`,
 		tenantID, number, customerID, received, promised, priority, p.ActiveTenant.Currency,
 		subtotal.StringFixed(4), tax.StringFixed(4), total.StringFixed(4), p.User.ID).Scan(&orderID); err != nil {
-		return err
+		return "", err
 	}
 	_, err := tx.Exec(r.Context(), `
 		INSERT INTO sales_order_lines
@@ -536,23 +546,23 @@ func insertImportedOrder(r *http.Request, tx pgx.Tx, tenantID string, p identity
 		VALUES ($1,$2,$3,$4,'pcs',$5,$6,$7,$8,$9,0)`,
 		tenantID, orderID, data["description"], qty.String(), rate.String(), taxRate.String(),
 		subtotal.StringFixed(4), tax.StringFixed(4), total.StringFixed(4))
-	return err
+	return orderID, err
 }
 
-func insertImportedInvoice(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) error {
+func insertImportedInvoice(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) (string, error) {
 	customerCode, _ := data["customer_code"].(string)
 	var customerID, customerName string
 	var customerGSTIN *string
 	var gstApplicable bool
 	if err := tx.QueryRow(r.Context(), `SELECT id, name, gstin, gst_applicable FROM customers WHERE tenant_id=$1 AND code=$2`,
 		tenantID, customerCode).Scan(&customerID, &customerName, &customerGSTIN, &gstApplicable); err != nil {
-		return invalid("customer_code", "NOT_FOUND", "Customer code "+customerCode+" was not found.")
+		return "", invalid("customer_code", "NOT_FOUND", "Customer code "+customerCode+" was not found.")
 	}
 	number, _ := data["invoice_number"].(string)
 	if number == "" {
 		generated, err := numbering.Next(r.Context(), tx, tenantID, "invoice", "INV-", 5)
 		if err != nil {
-			return err
+			return "", err
 		}
 		number = generated
 	}
@@ -578,7 +588,7 @@ func insertImportedInvoice(r *http.Request, tx pgx.Tx, tenantID string, p identi
 		tenantID, number, customerID, invoiceDate, dueDate, p.ActiveTenant.Currency,
 		customerName, customerGSTIN, subtotal.StringFixed(4), tax.StringFixed(4),
 		roundOff.StringFixed(4), total.StringFixed(4), p.User.ID).Scan(&invoiceID); err != nil {
-		return err
+		return "", err
 	}
 	_, err := tx.Exec(r.Context(), `
 		INSERT INTO sales_invoice_lines
@@ -587,27 +597,27 @@ func insertImportedInvoice(r *http.Request, tx pgx.Tx, tenantID string, p identi
 		VALUES ($1,$2,$3,$4,'pcs',$5,$6,$7,$8,$9,0)`,
 		tenantID, invoiceID, data["description"], qty.String(), rate.String(), taxRate.String(),
 		subtotal.StringFixed(4), tax.StringFixed(4), raw.StringFixed(4))
-	return err
+	return invoiceID, err
 }
 
-func insertImportedGoodsReceipt(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) error {
+func insertImportedGoodsReceipt(r *http.Request, tx pgx.Tx, tenantID string, p identity.Principal, data map[string]any) (string, error) {
 	poNumber, _ := data["po_number"].(string)
 	materialCode, _ := data["material_code"].(string)
 	locationCode, _ := data["location_code"].(string)
 	var poID, supplierID string
 	if err := tx.QueryRow(r.Context(), `SELECT id, supplier_id FROM purchase_orders WHERE tenant_id=$1 AND po_number=$2 AND status NOT IN ('cancelled','closed')`,
 		tenantID, poNumber).Scan(&poID, &supplierID); err != nil {
-		return invalid("po_number", "NOT_FOUND", "Purchase order "+poNumber+" was not found.")
+		return "", invalid("po_number", "NOT_FOUND", "Purchase order "+poNumber+" was not found.")
 	}
 	var materialID, unitID string
 	if err := tx.QueryRow(r.Context(), `SELECT id, COALESCE(base_unit_id::text,'') FROM materials WHERE tenant_id=$1 AND code=$2`,
 		tenantID, materialCode).Scan(&materialID, &unitID); err != nil {
-		return invalid("material_code", "NOT_FOUND", "Material code "+materialCode+" was not found.")
+		return "", invalid("material_code", "NOT_FOUND", "Material code "+materialCode+" was not found.")
 	}
 	var locationID string
 	if err := tx.QueryRow(r.Context(), `SELECT id FROM warehouses WHERE tenant_id=$1 AND code=$2`,
 		tenantID, locationCode).Scan(&locationID); err != nil {
-		return invalid("location_code", "NOT_FOUND", "Warehouse code "+locationCode+" was not found.")
+		return "", invalid("location_code", "NOT_FOUND", "Warehouse code "+locationCode+" was not found.")
 	}
 	var poLineID string
 	var ordered, receivedAlready decimal.Decimal
@@ -616,12 +626,12 @@ func insertImportedGoodsReceipt(r *http.Request, tx pgx.Tx, tenantID string, p i
 		SELECT id, quantity, received_quantity, unit_rate FROM purchase_order_lines
 		WHERE tenant_id=$1 AND purchase_order_id=$2 AND material_id=$3 ORDER BY sort_order LIMIT 1`,
 		tenantID, poID, materialID).Scan(&poLineID, &ordered, &receivedAlready, &unitRate); err != nil {
-		return invalid("material_code", "NOT_FOUND", "Material is not on this purchase order.")
+		return "", invalid("material_code", "NOT_FOUND", "Material is not on this purchase order.")
 	}
 	received := decimal.RequireFromString(data["received_quantity"].(string))
 	accepted := decimal.RequireFromString(data["accepted_quantity"].(string))
 	if receivedAlready.Add(received).GreaterThan(ordered) {
-		return invalid("received_quantity", "OVER_RECEIPT", "Received quantity exceeds the remaining purchase order quantity.")
+		return "", invalid("received_quantity", "OVER_RECEIPT", "Received quantity exceeds the remaining purchase order quantity.")
 	}
 	unitCost := unitRate
 	if raw, _ := data["unit_cost"].(string); raw != "" {
@@ -631,11 +641,11 @@ func insertImportedGoodsReceipt(r *http.Request, tx pgx.Tx, tenantID string, p i
 	lotNumber, _ := data["lot_number"].(string)
 	lotID, err := resolveLot(r.Context(), tx, tenantID, materialID, lotNumber)
 	if err != nil {
-		return err
+		return "", err
 	}
 	number, err := numbering.Next(r.Context(), tx, tenantID, "goods_receipt", "GRN-", 5)
 	if err != nil {
-		return err
+		return "", err
 	}
 	var grnID string
 	if err := tx.QueryRow(r.Context(), `
@@ -643,7 +653,7 @@ func insertImportedGoodsReceipt(r *http.Request, tx pgx.Tx, tenantID string, p i
 			(tenant_id, grn_number, purchase_order_id, supplier_id, received_date, status, created_by, posted_by, posted_at)
 		VALUES ($1,$2,$3,$4,$5,'posted',$6,$6,now()) RETURNING id`,
 		tenantID, number, poID, supplierID, date, p.User.ID).Scan(&grnID); err != nil {
-		return err
+		return "", err
 	}
 	if _, err := tx.Exec(r.Context(), `
 		INSERT INTO goods_receipt_lines
@@ -652,28 +662,28 @@ func insertImportedGoodsReceipt(r *http.Request, tx pgx.Tx, tenantID string, p i
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'')::uuid,$11)`,
 		tenantID, grnID, poLineID, materialID, lotID, locationID, received.String(), accepted.String(),
 		received.Sub(accepted).String(), unitID, unitCost.StringFixed(4)); err != nil {
-		return err
+		return "", err
 	}
 	if accepted.IsPositive() {
 		onHand, reserved, err := lockBalance(r.Context(), tx, tenantID, materialID, locationID, lotID)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if err := setBalance(r.Context(), tx, tenantID, materialID, locationID, lotID, onHand.Add(accepted), reserved); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if _, err := tx.Exec(r.Context(), `
 		UPDATE purchase_order_lines SET received_quantity=received_quantity+$4
 		WHERE tenant_id=$1 AND purchase_order_id=$2 AND id=$3`,
 		tenantID, poID, poLineID, received.String()); err != nil {
-		return err
+		return "", err
 	}
 	var outstanding int
 	if err := tx.QueryRow(r.Context(), `
 		SELECT count(*) FROM purchase_order_lines WHERE tenant_id=$1 AND purchase_order_id=$2 AND received_quantity < quantity`,
 		tenantID, poID).Scan(&outstanding); err != nil {
-		return err
+		return "", err
 	}
 	status := "received"
 	if outstanding > 0 {
@@ -681,5 +691,5 @@ func insertImportedGoodsReceipt(r *http.Request, tx pgx.Tx, tenantID string, p i
 	}
 	_, err = tx.Exec(r.Context(), `UPDATE purchase_orders SET status=$3, version=version+1 WHERE tenant_id=$1 AND id=$2`,
 		tenantID, poID, status)
-	return err
+	return grnID, err
 }

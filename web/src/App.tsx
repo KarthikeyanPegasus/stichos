@@ -10,6 +10,8 @@ import { AcceptInvitationFlow, ResetPasswordFlow, VerifyEmailFlow } from "./Auth
 import { Landing } from "./Landing";
 import { Storefront } from "./Storefront";
 import { Portal } from "./Portal";
+import { WorkerPortal } from "./WorkerPortal";
+import { StatusPage } from "./StatusPage";
 import { currentSite, isLocalHost, siteKind, siteURL } from "./host";
 
 type Route =
@@ -19,6 +21,8 @@ type Route =
   | { mode: "admin-home" }
   | { mode: "superadmin" }
   | { mode: "portal" }
+  | { mode: "worker" }
+  | { mode: "status" }
   | { mode: "storefront"; slug: string }
   | { mode: "company"; slug: string }
   | { mode: "reset" }
@@ -30,6 +34,9 @@ function currentRoute(): Route {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   const site = currentSite();
   const first = path.slice(1);
+
+  if (path === "/worker") return { mode: "worker" };
+  if (path === "/status") return { mode: "status" };
 
   // Account flows stay available on every host.
   if (path === "/reset-password") return { mode: "reset" };
@@ -230,6 +237,14 @@ export default function App() {
 
   if (route.mode === "portal") {
     return <Portal />;
+  }
+
+  if (route.mode === "worker") {
+    return <WorkerPortal />;
+  }
+
+  if (route.mode === "status") {
+    return <StatusPage />;
   }
 
   if (route.mode === "storefront") {

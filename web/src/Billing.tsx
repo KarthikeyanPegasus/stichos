@@ -1,3 +1,7 @@
+import { BankStatement, BankStatementLine, GSTSubmission, PaymentAttempt, PaymentRefund, WithholdingRule, bankApi, gstApi, paymentRefundApi, withholdingApi } from "./api";
+import { DunningSettings } from "./DunningSettings";
+import { CustomerAdvances } from "./CustomerAdvances";
+import { PageLoading, PageError } from "./PageState";
 import { FormEvent, useEffect, useState } from "react";
 import { AgingReport, api, ApiError, BusinessProfile, configApi, CreditNote, Customer, Expense, Invoice, Me, Receipt, SalesOrder, salesApi, billingExtrasApi } from "./api";
 import { addDaysISO, formatDate, formatMoney, humanize, statusTone, todayISO } from "./format";
@@ -15,6 +19,7 @@ type InvoiceLineDraft = {
   unit: string;
   unit_rate: string;
   tax_rate: string;
+  discount_percent: string;
   hsn_code: string;
 };
 
@@ -24,6 +29,7 @@ const newLine = (): InvoiceLineDraft => ({
   unit: "pcs",
   unit_rate: "",
   tax_rate: "18",
+  discount_percent: "0",
   hsn_code: "",
 });
 
@@ -37,7 +43,7 @@ const methods = [
 ];
 
 export function Billing({ me, onNavigate }: Props) {
-  const [tab, setTab] = useState<"invoices" | "payments" | "notes" | "expenses" | "receivables">("invoices");
+  const [tab, setTab] = useState<"invoices" | "payments" | "notes" | "expenses" | "receivables" | "reconciliation" | "reminders">("invoices");
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
@@ -58,6 +64,16 @@ export function Billing({ me, onNavigate }: Props) {
   const [noteForm, setNoteForm] = useState({ note_type: "credit", invoice_id: "", note_date: todayISO(), reason: "", description: "Adjustment", quantity: "1", unit_rate: "", tax_rate: "18" });
   const [statusFilter, setStatusFilter] = useState("");
   const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
+  const [gstDocuments, setGstDocuments] = useState<GSTSubmission[]>([]);
+  const [withholdingRules, setWithholdingRules] = useState<WithholdingRule[]>([]);
+  const [tcsSection, setTcsSection] = useState("");
+  const [paymentAttempts, setPaymentAttempts] = useState<PaymentAttempt[]>([]);
+  const [refunds, setRefunds] = useState<PaymentRefund[]>([]);
+  const [refundForm, setRefundForm] = useState({ payment_attempt_id: "", amount: "", reason: "" });
+  const [bankStatements, setBankStatements] = useState<BankStatement[]>([]);
+  const [bankLines, setBankLines] = useState<BankStatementLine[]>([]);
+  const [selectedStatement, setSelectedStatement] = useState("");
+  const [bankForm, setBankForm] = useState({ account_name: "", statement_from: todayISO().slice(0, 8) + "01", statement_to: todayISO(), file_name: "", csv: "" });
   const [payLinkInvoice, setPayLinkInvoice] = useState<Invoice | null>(null);
   const [payLinkProvider, setPayLinkProvider] = useState("razorpay");
   const [payLinkResult, setPayLinkResult] = useState<{ checkout_url: string; provider: string } | null>(null);
@@ -68,7 +84,13 @@ export function Billing({ me, onNavigate }: Props) {
     order_id: "",
     invoice_date: todayISO(),
     due_date: addDaysISO(30),
+    currency: "INR",
+    fx_rate: "1",
     notes: "",
+    order_discount_percent: "0",
+    scheme_code: "",
+    freight_amount: "0",
+    rounding_mode: "nearest",
   });
   const [invoiceLines, setInvoiceLines] = useState<InvoiceLineDraft[]>([newLine()]);
   const [useOrderLines, setUseOrderLines] = useState(true);
@@ -107,6 +129,17 @@ export function Billing({ me, onNavigate }: Props) {
   const canPostExpense = me.permissions.includes("expenses.post");
 
   useEffect(() => {
+    withholdingApi.rules().then((result) => setWithholdingRules(result.data)).catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedInvoice) { setGstDocuments([]); return; }
+    gstApi.submissions(selectedInvoice.id).then((result) => setGstDocuments(result.data)).catch(() => setGstDocuments([]));
+    paymentRefundApi.attempts(selectedInvoice.id).then((result) => setPaymentAttempts(result.data)).catch(() => setPaymentAttempts([]));
+    paymentRefundApi.refunds(selectedInvoice.id).then((result) => setRefunds(result.data)).catch(() => setRefunds([]));
+  }, [selectedInvoice?.id]);
+
+  useEffect(() => {
     void load();
   }, []);
 
@@ -125,6 +158,7 @@ export function Billing({ me, onNavigate }: Props) {
         salesApi.creditNotes().catch(() => null),
       ]);
       setInvoices(invoiceRes.data);
+      bankApi.statements().then((result) => setBankStatements(result.data)).catch(() => undefined);
       setReceipts(receiptRes.data);
       setCustomers(customerRes.data);
       setOrders(orderRes.data);
@@ -315,6 +349,8 @@ export function Billing({ me, onNavigate }: Props) {
           <button className={tab === "notes" ? "active" : ""} onClick={() => setTab("notes")}>Credit / debit notes</button>
           <button className={tab === "expenses" ? "active" : ""} onClick={() => setTab("expenses")}>Expenses</button>
           <button className={tab === "receivables" ? "active" : ""} onClick={() => setTab("receivables")}>Receivables</button>
+          <button className={tab === "reconciliation" ? "active" : ""} onClick={() => setTab("reconciliation")}>Reconciliation</button>
+          <button className={tab === "reminders" ? "active" : ""} onClick={() => setTab("reminders")}>Reminders</button>
         </div>
         <div className="toolbar-filters">
           {tab === "invoices" && (
@@ -346,7 +382,7 @@ export function Billing({ me, onNavigate }: Props) {
         </div>
       </section>
 
-      {error && <div className="alert alert-error" role="alert">{error}</div>}
+      {error && <PageError message={error} />}
       {notice && <div className="alert alert-success">{notice}</div>}
 
       {tab === "invoices" && showInvoiceForm && canCreate && (
@@ -398,9 +434,40 @@ export function Billing({ me, onNavigate }: Props) {
                   Due date *
                   <input type="date" value={invoiceForm.due_date} min={invoiceForm.invoice_date} onChange={(e) => setInvoiceForm({ ...invoiceForm, due_date: e.target.value })} required />
                 </label>
+                <label>
+                  Currency
+                  <select value={invoiceForm.currency} onChange={(e) => setInvoiceForm({ ...invoiceForm, currency: e.target.value })}>
+                    <option value="INR">INR</option><option value="USD">USD</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="AED">AED</option>
+                  </select>
+                </label>
+                <label>
+                  FX rate to base currency
+                  <input inputMode="decimal" value={invoiceForm.fx_rate} onChange={(e) => setInvoiceForm({ ...invoiceForm, fx_rate: e.target.value })} placeholder="1.00" />
+                </label>
                 <label className="span-2">
                   Notes / terms
                   <textarea rows={2} value={invoiceForm.notes} onChange={(e) => setInvoiceForm({ ...invoiceForm, notes: e.target.value })} />
+                </label>
+                <label>
+                  Order discount %
+                  <input inputMode="decimal" value={invoiceForm.order_discount_percent} onChange={(e) => setInvoiceForm({ ...invoiceForm, order_discount_percent: e.target.value })} />
+                </label>
+                <label>
+                  Scheme code
+                  <input value={invoiceForm.scheme_code} onChange={(e) => setInvoiceForm({ ...invoiceForm, scheme_code: e.target.value })} placeholder="e.g. EARLY10" />
+                </label>
+                <label>
+                  Freight
+                  <input inputMode="decimal" value={invoiceForm.freight_amount} onChange={(e) => setInvoiceForm({ ...invoiceForm, freight_amount: e.target.value })} />
+                </label>
+                <label>
+                  Rounding
+                  <select value={invoiceForm.rounding_mode} onChange={(e) => setInvoiceForm({ ...invoiceForm, rounding_mode: e.target.value })}>
+                    <option value="nearest">Nearest unit</option>
+                    <option value="none">No rounding</option>
+                    <option value="up">Round up</option>
+                    <option value="down">Round down</option>
+                  </select>
                 </label>
               </div>
 
@@ -449,6 +516,10 @@ export function Billing({ me, onNavigate }: Props) {
                           onChange={(e) => updateInvoiceLine(index, "tax_rate", e.target.value)}
                           disabled={!invoiceGSTApplicable}
                         />
+                      </label>
+                      <label>
+                        Disc %
+                        <input inputMode="decimal" value={line.discount_percent} onChange={(e) => updateInvoiceLine(index, "discount_percent", e.target.value)} />
                       </label>
                       <button className="btn btn-ghost btn-sm" type="button" onClick={() => setInvoiceLines(invoiceLines.length > 1 ? invoiceLines.filter((_, i) => i !== index) : [newLine()])}>Remove</button>
                     </div>
@@ -691,7 +762,7 @@ export function Billing({ me, onNavigate }: Props) {
             <div className="table-wrap">
               <table className="invoice-table">
                 <thead>
-                  <tr><th>#</th><th>Particulars</th><th>HSN</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Tax %</th><th className="num">Taxable</th><th className="num">Tax</th><th className="num">Amount</th></tr>
+                  <tr><th>#</th><th>Particulars</th><th>HSN</th><th className="num">Qty</th><th className="num">Rate</th><th className="num">Disc</th><th className="num">Tax %</th><th className="num">Taxable</th><th className="num">Tax</th><th className="num">Amount</th></tr>
                 </thead>
                 <tbody>
                   {(selectedInvoice.lines ?? []).map((line, index) => (
@@ -701,6 +772,7 @@ export function Billing({ me, onNavigate }: Props) {
                       <td>{line.hsn_code ?? "—"}</td>
                       <td className="num">{Number(line.quantity).toLocaleString("en-IN")} {line.unit}</td>
                       <td className="num">{formatMoney(line.unit_rate)}</td>
+                      <td className="num">{Number(line.discount_percent)}%</td>
                       <td className="num">{Number(line.tax_rate)}%</td>
                       <td className="num">{formatMoney(line.taxable_amount)}</td>
                       <td className="num">{formatMoney(line.tax_amount)}</td>
@@ -719,7 +791,9 @@ export function Billing({ me, onNavigate }: Props) {
               </div>
               <dl>
                 <dt>Subtotal</dt><dd>{formatMoney(selectedInvoice.subtotal)}</dd>
-                <dt>Tax</dt><dd>{formatMoney(selectedInvoice.tax_total)}</dd>
+                {Number(selectedInvoice.discount_total) > 0 && <><dt>Discounts</dt><dd>−{formatMoney(selectedInvoice.discount_total)}</dd></>}
+                <dt>{selectedInvoice.tax_label ?? "Tax"}</dt><dd>{formatMoney(selectedInvoice.tax_total)}</dd>
+                {Number(selectedInvoice.freight_total) > 0 && <><dt>Freight</dt><dd>{formatMoney(selectedInvoice.freight_total)}</dd></>}
                 <dt>Round-off</dt><dd>{formatMoney(selectedInvoice.round_off)}</dd>
                 <dt className="total">Total</dt><dd className="total">{formatMoney(selectedInvoice.grand_total)}</dd>
                 <dt>Paid</dt><dd>{formatMoney(selectedInvoice.amount_paid)}</dd>
@@ -737,7 +811,153 @@ export function Billing({ me, onNavigate }: Props) {
           <div className="no-print">
             <Attachments me={me} entityType="sales_invoice" entityId={selectedInvoice.id} />
           </div>
-        </section>
+              {paymentAttempts.length > 0 && (
+                <div className="subsection">
+                  <h4>Refunds</h4>
+                  <p className="muted small">Refund a paid attempt in full or in part. Submission requires a connected payment provider; processed refunds reduce the invoice paid amount.</p>
+                  {refunds.length > 0 && (
+                    <ul className="compact-list">{refunds.map((refund) => (
+                      <li key={refund.id}>
+                        <div><strong>{formatMoney(refund.amount, refund.currency)}</strong><span className="muted small"> · {refund.status}{refund.reason ? ` · ${refund.reason}` : ""}</span></div>
+                        <div className="row-actions">
+                          {refund.status === "pending" && <button className="link small" onClick={async () => { try { await paymentRefundApi.submit(refund.id); setRefunds((await paymentRefundApi.refunds(selectedInvoice.id)).data); setNotice("Refund submitted."); } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not submit the refund."); } }}>Submit</button>}
+                          {(refund.status === "pending" || refund.status === "submitted") && <button className="link small" onClick={async () => { try { await paymentRefundApi.complete(refund.id, "processed", "manual"); setRefunds((await paymentRefundApi.refunds(selectedInvoice.id)).data); setSelectedInvoice((await salesApi.invoice(selectedInvoice.id)).data); setNotice("Refund processed."); } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not complete the refund."); } }}>Mark processed</button>}
+                        </div>
+                      </li>
+                    ))}</ul>
+                  )}
+                  <form className="inline-form" onSubmit={async (event) => {
+                    event.preventDefault(); setError(null);
+                    try {
+                      await paymentRefundApi.create(refundForm);
+                      setRefunds((await paymentRefundApi.refunds(selectedInvoice.id)).data);
+                      setRefundForm({ ...refundForm, amount: "", reason: "" });
+                      setNotice("Refund requested.");
+                    } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not request the refund."); }
+                  }}>
+                    <label>Payment<select value={refundForm.payment_attempt_id} onChange={(event) => setRefundForm({ ...refundForm, payment_attempt_id: event.target.value })} required>
+                      <option value="">Select attempt</option>
+                      {paymentAttempts.map((attempt) => <option key={attempt.id} value={attempt.id}>{attempt.provider} · {formatMoney(attempt.amount, attempt.currency)} · refunded {formatMoney(attempt.refunded_amount, attempt.currency)}</option>)}
+                    </select></label>
+                    <label>Amount<input inputMode="decimal" value={refundForm.amount} onChange={(event) => setRefundForm({ ...refundForm, amount: event.target.value })} required /></label>
+                    <label className="grow">Reason<input value={refundForm.reason} onChange={(event) => setRefundForm({ ...refundForm, reason: event.target.value })} /></label>
+                    <button className="btn btn-ghost btn-sm" type="submit">Request refund</button>
+                  </form>
+                </div>
+              )}
+
+              {selectedInvoice.status === "draft" && (
+                <div className="subsection">
+                  <h4>Tax collected at source (TCS)</h4>
+                  <p className="muted small">Applied on the taxable value before the invoice is issued. Current TCS: {selectedInvoice.tcs_section ? `${selectedInvoice.tcs_section} · ${formatMoney(selectedInvoice.tcs_amount)}` : "none"}.</p>
+                  <div className="inline-form">
+                    <label>Section<select value={tcsSection} onChange={(event) => setTcsSection(event.target.value)}><option value="">Select TCS section</option>{withholdingRules.filter((rule) => rule.kind === "tcs" && rule.enabled).map((rule) => <option key={rule.id} value={rule.section}>{rule.section} · {rule.name} ({Number(rule.rate)}%)</option>)}</select></label>
+                    <button className="btn btn-ghost btn-sm" disabled={!tcsSection} onClick={async () => {
+                      try { setSelectedInvoice((await withholdingApi.applyInvoiceTCS(selectedInvoice.id, { section: tcsSection })).data); setNotice("TCS applied."); }
+                      catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not apply TCS."); }
+                    }}>Apply TCS</button>
+                    {selectedInvoice.tcs_section && <button className="btn btn-ghost btn-sm" onClick={async () => {
+                      try { setSelectedInvoice((await withholdingApi.applyInvoiceTCS(selectedInvoice.id, { clear: true })).data); setNotice("TCS cleared."); }
+                      catch (err) { setError(err instanceof ApiError ? err.message : "Could not clear TCS."); }
+                    }}>Clear</button>}
+                  </div>
+                </div>
+              )}
+
+              <div className="subsection">
+                <div className="card-head"><div><h4>GST documents</h4><p className="muted">E-invoice and e-way bill submissions through the configured GSP.</p></div><span className="badge badge-info">{gstDocuments.length}</span></div>
+                {gstDocuments.length === 0 ? <p className="muted small">No submissions yet.</p> : (
+                  <ul className="compact-list">{gstDocuments.map((doc) => (
+                    <li key={doc.id}>
+                      <div>
+                        <strong>{doc.document_type === "e_invoice" ? "E-invoice" : "E-way bill"} · {doc.status}</strong>
+                        {doc.irn && <span className="muted small"> · IRN {doc.irn}</span>}
+                        {doc.ewb_number && <span className="muted small"> · EWB {doc.ewb_number}</span>}
+                        {doc.error_message && <div className="muted small">{doc.error_message}</div>}
+                      </div>
+                      <div className="row-actions">
+                        {(doc.status === "failed" || doc.status === "cancelled") && <button className="link small" onClick={async () => { await gstApi.retry(doc.id); setGstDocuments((await gstApi.submissions(selectedInvoice.id)).data); }}>Retry</button>}
+                        {doc.status !== "generated" && doc.status !== "cancelled" && <button className="link small" onClick={async () => { await gstApi.cancel(doc.id); setGstDocuments((await gstApi.submissions(selectedInvoice.id)).data); }}>Cancel</button>}
+                      </div>
+                    </li>
+                  ))}</ul>
+                )}
+                {selectedInvoice.status !== "draft" && selectedInvoice.status !== "void" && (
+                  <div className="form-actions">
+                    <button className="btn btn-ghost btn-sm" onClick={async () => {
+                      try { await gstApi.submit(selectedInvoice.id, "e-invoice"); setGstDocuments((await gstApi.submissions(selectedInvoice.id)).data); }
+                      catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not submit the e-invoice."); }
+                    }}>Submit e-invoice</button>
+                    <button className="btn btn-ghost btn-sm" onClick={async () => {
+                      const vehicle = window.prompt("Vehicle number for the e-way bill") ?? "";
+                      if (!vehicle) return;
+                      try { await gstApi.submit(selectedInvoice.id, "e-way-bill", { transport_mode: "road", vehicle_number: vehicle }); setGstDocuments((await gstApi.submissions(selectedInvoice.id)).data); }
+                      catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not submit the e-way bill."); }
+                    }}>Submit e-way bill</button>
+                  </div>
+                )}
+              </div>
+</section>
+      )}
+
+      {tab === "reminders" && <DunningSettings me={me} />}
+
+      {tab === "reconciliation" && (
+        <>
+          <section className="card">
+            <div className="card-head"><div><h3>Import bank statement</h3><p className="muted">CSV columns: date, description, reference, debit, credit, balance. Dates accept YYYY-MM-DD or DD/MM/YYYY.</p></div></div>
+            <form className="stack" onSubmit={async (event) => {
+              event.preventDefault(); setError(null);
+              try {
+                const result = await bankApi.import(bankForm);
+                setBankStatements((await bankApi.statements()).data);
+                setNotice(`Imported ${result.data.line_count} statement lines.`);
+                setBankForm({ ...bankForm, file_name: "", csv: "" });
+              } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not import the statement."); }
+            }}>
+              <div className="form-grid">
+                <label>Account name<input value={bankForm.account_name} onChange={(event) => setBankForm({ ...bankForm, account_name: event.target.value })} required /></label>
+                <label>File name<input value={bankForm.file_name} onChange={(event) => setBankForm({ ...bankForm, file_name: event.target.value })} placeholder="statement.csv" /></label>
+                <label>From<input type="date" value={bankForm.statement_from} onChange={(event) => setBankForm({ ...bankForm, statement_from: event.target.value })} /></label>
+                <label>To<input type="date" value={bankForm.statement_to} onChange={(event) => setBankForm({ ...bankForm, statement_to: event.target.value })} /></label>
+                <label className="span-2">CSV<textarea rows={5} value={bankForm.csv} onChange={(event) => setBankForm({ ...bankForm, csv: event.target.value })} placeholder="date,description,reference,debit,credit,balance" required /></label>
+              </div>
+              <div className="form-actions"><button className="btn btn-primary" type="submit">Import statement</button></div>
+            </form>
+          </section>
+          <section className="card">
+            <div className="card-head"><div><h3>Statements</h3><p className="muted">{bankStatements.length} imported statement{bankStatements.length === 1 ? "" : "s"}</p></div></div>
+            {bankStatements.length === 0 ? <p className="muted">No statements imported.</p> : (
+              <div className="table-wrap"><table>
+                <thead><tr><th>Account</th><th>Period</th><th className="num">Lines</th><th className="num">Matched</th><th className="num">Unmatched</th><th /></tr></thead>
+                <tbody>{bankStatements.map((statement) => (
+                  <tr key={statement.id}>
+                    <td><strong>{statement.account_name}</strong>{statement.file_name && <div className="muted small">{statement.file_name}</div>}</td>
+                    <td>{statement.statement_from ? formatDate(statement.statement_from) : "—"} → {statement.statement_to ? formatDate(statement.statement_to) : "—"}</td>
+                    <td className="num">{statement.line_count}</td><td className="num">{statement.matched_count}</td><td className="num">{statement.unmatched_count}</td>
+                    <td className="row-actions"><button className="link small" onClick={async () => { setSelectedStatement(statement.id); setBankLines((await bankApi.lines(statement.id)).data); }}>View lines</button><button className="link small" onClick={async () => { const result = await bankApi.autoMatch(statement.id); setNotice(`${result.data.matched} line(s) auto-matched.`); setBankStatements((await bankApi.statements()).data); setBankLines((await bankApi.lines(statement.id)).data); }}>Auto-match</button></td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            )}
+          </section>
+          {selectedStatement && (
+            <section className="card">
+              <div className="card-head"><div><h3>Statement lines</h3><p className="muted">Matched lines are linked to receipts or expenses; ignore bank charges and other non-ledger items.</p></div><button className="btn btn-ghost btn-sm" onClick={() => setSelectedStatement("")}>Close</button></div>
+              <div className="table-wrap"><table>
+                <thead><tr><th>Date</th><th>Description</th><th>Reference</th><th className="num">Debit</th><th className="num">Credit</th><th>Status</th><th /></tr></thead>
+                <tbody>{bankLines.map((line) => (
+                  <tr key={line.id}>
+                    <td>{formatDate(line.txn_date)}</td><td>{line.description}</td><td className="mono small">{line.reference ?? "—"}</td>
+                    <td className="num">{formatMoney(line.debit)}</td><td className="num">{formatMoney(line.credit)}</td>
+                    <td><span className={`badge ${line.status === "matched" ? "badge-success" : line.status === "ignored" ? "badge-neutral" : "badge-warning"}`}>{line.status}{line.matched_type ? ` · ${line.matched_type.replace(/_/g, " ")}` : ""}</span></td>
+                    <td>{line.status === "unmatched" && <button className="link small" onClick={async () => { await bankApi.ignore(line.id); setBankLines((await bankApi.lines(selectedStatement)).data); }}>Ignore</button>}</td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            </section>
+          )}
+        </>
       )}
 
       {tab === "invoices" && (
@@ -749,7 +969,7 @@ export function Billing({ me, onNavigate }: Props) {
             </div>
           </div>
           {loading ? (
-            <p className="muted">Loading invoices…</p>
+            <PageLoading label="Loading invoices…" />
           ) : visibleInvoices.length === 0 ? (
             <div className="empty-state">
               <strong>No invoices yet</strong>
@@ -789,6 +1009,9 @@ export function Billing({ me, onNavigate }: Props) {
       )}
 
       {tab === "payments" && (
+        <CustomerAdvances me={me} customers={customers} />
+      )}
+      {tab === "payments" && (
         <section className="card">
           <div className="card-head">
             <div>
@@ -797,7 +1020,7 @@ export function Billing({ me, onNavigate }: Props) {
             </div>
           </div>
           {loading ? (
-            <p className="muted">Loading receipts…</p>
+            <PageLoading label="Loading receipts…" />
           ) : receipts.length === 0 ? (
             <div className="empty-state"><strong>No payments recorded</strong><p>Record a receipt and allocate it to open invoices.</p></div>
           ) : (

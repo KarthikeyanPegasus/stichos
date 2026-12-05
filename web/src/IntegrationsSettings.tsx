@@ -1,12 +1,17 @@
 import { FormEvent, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { ApiError, configApi, Me, TenantIntegration } from "./api";
+import { ApiError, calendarLocalApi, configApi, Me, TenantIntegration } from "./api";
 import { humanize } from "./format";
+import { WebhookSettings } from "./WebhookSettings";
+import { LocalCalendarEvents } from "./LocalCalendarEvents";
+import { AccountingConnectorSettings } from "./AccountingConnectorSettings";
+import { CourierSettings } from "./CourierSettings";
+import { CommerceSettings } from "./CommerceSettings";
 
 type Props = { me: Me };
 
 type Field = { key: string; label: string; placeholder?: string; secret?: boolean; options?: string[] };
-type Provider = { category: "payment" | "calendar" | "notification"; provider: string; name: string; description: string; fields: Field[] };
+type Provider = { category: "payment" | "calendar" | "notification" | "accounting" | "logistics" | "commerce"; provider: string; name: string; description: string; fields: Field[] };
 
 const providers: Provider[] = [
   { category: "payment", provider: "razorpay", name: "Razorpay", description: "Cards, UPI, netbanking and wallets in India.", fields: [
@@ -18,8 +23,11 @@ const providers: Provider[] = [
   { category: "payment", provider: "paypal", name: "PayPal", description: "PayPal checkout and international payments.", fields: [
     { key: "client_id", label: "Client ID" }, { key: "client_secret", label: "Client secret", secret: true }, { key: "webhook_id", label: "Webhook ID", placeholder: "PayPal dashboard webhook ID" }, { key: "mode", label: "Mode", options: ["sandbox", "live"] },
   ] },
-  { category: "calendar", provider: "google_calendar", name: "Google Calendar", description: "Push delivery and production dates to a Google Calendar.", fields: [
+  { category: "calendar", provider: "google_calendar", name: "Google Calendar", description: "Two-way sync of delivery, production and local calendar events.", fields: [
     { key: "client_id", label: "OAuth client ID" }, { key: "client_secret", label: "OAuth client secret", secret: true }, { key: "refresh_token", label: "Refresh token", secret: true }, { key: "calendar_id", label: "Calendar ID", placeholder: "primary" },
+  ] },
+  { category: "calendar", provider: "outlook_calendar", name: "Outlook Calendar", description: "Two-way sync with Microsoft 365 / Outlook calendars.", fields: [
+    { key: "access_token", label: "Access token", secret: true, placeholder: "Optional; otherwise use OAuth" }, { key: "client_id", label: "OAuth client ID" }, { key: "client_secret", label: "OAuth client secret", secret: true }, { key: "refresh_token", label: "Refresh token", secret: true },
   ] },
   { category: "calendar", provider: "ical", name: "iCal feed", description: "Publish a subscribeable ICS feed of delivery dates.", fields: [
     { key: "feed_url", label: "External feed URL", placeholder: "https://…/calendar.ics (optional)" }, { key: "sync_direction", label: "Direction", options: ["publish", "subscribe"] },
@@ -27,15 +35,39 @@ const providers: Provider[] = [
   { category: "notification", provider: "webhook", name: "Webhook", description: "POST events to an HTTP endpoint.", fields: [
     { key: "url", label: "Webhook URL", placeholder: "https://…" }, { key: "secret", label: "Signing secret", secret: true },
   ] },
+  { category: "accounting", provider: "zoho_books", name: "Zoho Books", description: "Push balanced journal vouchers to Zoho Books.", fields: [
+    { key: "access_token", label: "Access token", secret: true, placeholder: "Optional; otherwise use OAuth" }, { key: "client_id", label: "OAuth client ID" }, { key: "client_secret", label: "OAuth client secret", secret: true }, { key: "refresh_token", label: "Refresh token", secret: true }, { key: "organization_id", label: "Organization ID" }, { key: "region", label: "Data-centre region", placeholder: "com, in, eu" },
+  ] },
+  { category: "accounting", provider: "quickbooks", name: "QuickBooks Online", description: "Push balanced journal vouchers to QuickBooks Online.", fields: [
+    { key: "access_token", label: "Access token", secret: true, placeholder: "Optional; otherwise use OAuth" }, { key: "client_id", label: "OAuth client ID" }, { key: "client_secret", label: "OAuth client secret", secret: true }, { key: "refresh_token", label: "Refresh token", secret: true }, { key: "realm_id", label: "Realm / company ID" },
+  ] },
+  { category: "logistics", provider: "shiprocket", name: "Shiprocket", description: "Book shipments and pull tracking scans from Shiprocket.", fields: [
+    { key: "token", label: "API token", secret: true }, { key: "pickup_location", label: "Pickup location" },
+  ] },
+  { category: "logistics", provider: "delhivery", name: "Delhivery", description: "Book waybills and track Delhivery shipments.", fields: [
+    { key: "token", label: "API token", secret: true }, { key: "pickup_location", label: "Pickup location" },
+  ] },
+  { category: "logistics", provider: "generic", name: "Generic courier API", description: "Connect any courier with JSON booking and tracking endpoints.", fields: [
+    { key: "base_url", label: "API base URL", placeholder: "https://courier.example.com" }, { key: "book_url", label: "Booking URL", placeholder: "Optional full URL" }, { key: "track_url", label: "Tracking URL", placeholder: "Optional; use {tracking_number}" }, { key: "token", label: "API token", secret: true },
+  ] },
+  { category: "commerce", provider: "shopify", name: "Shopify", description: "Import paid and pending orders from a Shopify store.", fields: [
+    { key: "shop_domain", label: "Shop domain", placeholder: "your-store.myshopify.com" }, { key: "access_token", label: "Admin API access token", secret: true },
+  ] },
+  { category: "commerce", provider: "woocommerce", name: "WooCommerce", description: "Import orders from a WooCommerce store.", fields: [
+    { key: "store_url", label: "Store URL", placeholder: "https://shop.example.com" }, { key: "consumer_key", label: "Consumer key" }, { key: "consumer_secret", label: "Consumer secret", secret: true },
+  ] },
   { category: "notification", provider: "whatsapp", name: "WhatsApp", description: "WhatsApp Business Cloud notifications.", fields: [
     { key: "phone_number_id", label: "Phone number ID" }, { key: "business_account_id", label: "Business account ID" }, { key: "access_token", label: "Access token", secret: true }, { key: "api_version", label: "API version", placeholder: "v19.0" },
   ] },
 ];
 
-const categories: { key: "payment" | "calendar" | "notification"; title: string; hint: string }[] = [
+const categories: { key: "payment" | "calendar" | "notification" | "accounting" | "logistics" | "commerce"; title: string; hint: string }[] = [
   { key: "payment", title: "Payment gateways", hint: "Collect online payments and deposits." },
   { key: "calendar", title: "Calendar sync", hint: "Keep delivery dates in sync with external calendars." },
   { key: "notification", title: "Notifications", hint: "Webhook and WhatsApp delivery channels." },
+  { key: "accounting", title: "Accounting", hint: "Push vouchers to Zoho Books or QuickBooks Online." },
+  { key: "logistics", title: "Logistics", hint: "Book courier shipments and receive tracking updates." },
+  { key: "commerce", title: "Commerce", hint: "Import orders from Shopify and WooCommerce." },
 ];
 
 export function IntegrationsSettings({ me }: Props) {
@@ -123,11 +155,11 @@ export function IntegrationsSettings({ me }: Props) {
     } catch (err) { setError(err instanceof ApiError ? err.message : "Could not remove the integration."); }
   }
 
-  async function syncCalendar() {
+  async function syncCalendar(provider: "google_calendar" | "outlook_calendar") {
     setSyncing(true); setError(null); setNotice(null);
     try {
-      const result = await configApi.syncGoogleCalendar();
-      setNotice(`Synced ${result.data.synced} event${result.data.synced === 1 ? "" : "s"} to Google Calendar.`);
+      const result = await calendarLocalApi.syncTwoWay(provider);
+      setNotice(`${provider === "google_calendar" ? "Google" : "Outlook"} two-way sync: pulled ${result.data.pulled}, pushed ${result.data.pushed}.`);
       setIntegrations((await configApi.integrations()).data);
     } catch (err) {
       setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not sync the calendar.");
@@ -171,8 +203,8 @@ export function IntegrationsSettings({ me }: Props) {
                   {configured?.status_message && <p className="muted small integration-status">{configured.status_message}</p>}
                   <div className="row-actions">
                     {canManage && <button className="btn btn-ghost btn-sm" onClick={() => openConfigure(provider)}>{configured ? "Configure" : "Connect"}</button>}
-                    {canManage && provider.provider === "google_calendar" && configured?.enabled && (
-                      <button className="link" onClick={() => void syncCalendar()} disabled={syncing}>{syncing ? "Syncing…" : "Sync now"}</button>
+                    {canManage && (provider.provider === "google_calendar" || provider.provider === "outlook_calendar") && configured?.enabled && (
+                      <button className="link" onClick={() => void syncCalendar(provider.provider as "google_calendar" | "outlook_calendar")} disabled={syncing}>{syncing ? "Syncing…" : "Two-way sync"}</button>
                     )}
                     {canManage && configured && <button className="link" onClick={() => void removeIntegration(provider)}>Remove</button>}
                   </div>
@@ -180,6 +212,18 @@ export function IntegrationsSettings({ me }: Props) {
               );
             })}
           </div>
+          {category.key === "calendar" && (
+            <LocalCalendarEvents me={me} />
+          )}
+          {category.key === "accounting" && (
+            <AccountingConnectorSettings me={me} />
+          )}
+          {category.key === "logistics" && (
+            <CourierSettings me={me} />
+          )}
+          {category.key === "commerce" && (
+            <CommerceSettings me={me} />
+          )}
           {category.key === "calendar" && icalFeedURL && (
             <div className="feed-row">
               <span className="muted small">iCal subscribe URL</span>
@@ -230,6 +274,7 @@ export function IntegrationsSettings({ me }: Props) {
           </aside>
         </>
       ), document.body)}
+      <WebhookSettings me={me} />
     </div>
   );
 }

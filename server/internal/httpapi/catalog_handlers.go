@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/sewio/sewio/internal/audit"
 	"github.com/sewio/sewio/internal/database"
 	"github.com/sewio/sewio/internal/identity"
+	"github.com/sewio/sewio/internal/metering"
 	"github.com/sewio/sewio/internal/numbering"
 )
 
@@ -141,6 +143,10 @@ func (a *API) createCategory(w http.ResponseWriter, r *http.Request, p identity.
 	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "products.create") {
 		return
 	}
+	if err := a.checkUsageEntitlement(r.Context(), p.ActiveTenant.ID, metering.Records, 1); err != nil {
+		a.fail(w, r, err)
+		return
+	}
 	var req struct {
 		Code string `json:"code"`
 		Name string `json:"name"`
@@ -175,52 +181,60 @@ func (a *API) createCategory(w http.ResponseWriter, r *http.Request, p identity.
 // ---------------------------------------------------------------------------
 
 type product struct {
-	ID              string    `json:"id"`
-	SKU             string    `json:"sku"`
-	Name            string    `json:"name"`
-	CategoryID      *string   `json:"category_id,omitempty"`
-	ProductType     string    `json:"product_type"`
-	Description     *string   `json:"description,omitempty"`
-	BaseUnitID      *string   `json:"base_unit_id,omitempty"`
-	Status          string    `json:"status"`
-	DefaultSaleRate *string   `json:"default_sale_rate,omitempty"`
-	DefaultTaxRate  string    `json:"default_tax_rate"`
-	Version         int       `json:"version"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                string    `json:"id"`
+	SKU               string    `json:"sku"`
+	Name              string    `json:"name"`
+	CategoryID        *string   `json:"category_id,omitempty"`
+	ProductType       string    `json:"product_type"`
+	Description       *string   `json:"description,omitempty"`
+	BaseUnitID        *string   `json:"base_unit_id,omitempty"`
+	Status            string    `json:"status"`
+	DefaultSaleRate   *string   `json:"default_sale_rate,omitempty"`
+	DefaultTaxRate    string    `json:"default_tax_rate"`
+	ImageAttachmentID *string   `json:"image_attachment_id,omitempty"`
+	StockStatus       string    `json:"stock_status"`
+	LeadTimeDays      *int      `json:"lead_time_days,omitempty"`
+	Version           int       `json:"version"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 const productColumns = `
 	id, sku, name, category_id, product_type, description, base_unit_id, status,
-	default_sale_rate::text, default_tax_rate::text, version, created_at, updated_at`
+	default_sale_rate::text, default_tax_rate::text, image_attachment_id, stock_status, lead_time_days,
+	version, created_at, updated_at`
 
 type productRecord struct {
-	ID              string
-	SKU             string
-	Name            string
-	CategoryID      *string
-	ProductType     string
-	Description     *string
-	BaseUnitID      *string
-	Status          string
-	DefaultSaleRate *string
-	DefaultTaxRate  string
-	Version         int
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	Attributes      []byte
+	ID                string
+	SKU               string
+	Name              string
+	CategoryID        *string
+	ProductType       string
+	Description       *string
+	BaseUnitID        *string
+	Status            string
+	DefaultSaleRate   *string
+	DefaultTaxRate    string
+	ImageAttachmentID *string
+	StockStatus       string
+	LeadTimeDays      *int
+	Version           int
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	Attributes        []byte
 }
 
 func (p productRecord) view() product {
 	return product{p.ID, p.SKU, p.Name, p.CategoryID, p.ProductType, p.Description, p.BaseUnitID,
-		p.Status, p.DefaultSaleRate, p.DefaultTaxRate, p.Version, p.CreatedAt, p.UpdatedAt}
+		p.Status, p.DefaultSaleRate, p.DefaultTaxRate, p.ImageAttachmentID, p.StockStatus,
+		p.LeadTimeDays, p.Version, p.CreatedAt, p.UpdatedAt}
 }
 
 func scanProduct(row rowScanner) (productRecord, error) {
 	var p productRecord
 	err := row.Scan(&p.ID, &p.SKU, &p.Name, &p.CategoryID, &p.ProductType, &p.Description,
-		&p.BaseUnitID, &p.Status, &p.DefaultSaleRate, &p.DefaultTaxRate, &p.Version,
-		&p.CreatedAt, &p.UpdatedAt)
+		&p.BaseUnitID, &p.Status, &p.DefaultSaleRate, &p.DefaultTaxRate, &p.ImageAttachmentID,
+		&p.StockStatus, &p.LeadTimeDays, &p.Version, &p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
 
@@ -253,20 +267,24 @@ func (a *API) handleListProducts(w http.ResponseWriter, r *http.Request, p ident
 }
 
 type productRequest struct {
-	SKU             string `json:"sku"`
-	Name            string `json:"name"`
-	CategoryID      string `json:"category_id"`
-	ProductType     string `json:"product_type"`
-	Description     string `json:"description"`
-	BaseUnitID      string `json:"base_unit_id"`
-	Status          string `json:"status"`
-	DefaultSaleRate string `json:"default_sale_rate"`
-	DefaultTaxRate  string `json:"default_tax_rate"`
+	SKU               string `json:"sku"`
+	Name              string `json:"name"`
+	CategoryID        string `json:"category_id"`
+	ProductType       string `json:"product_type"`
+	Description       string `json:"description"`
+	BaseUnitID        string `json:"base_unit_id"`
+	Status            string `json:"status"`
+	DefaultSaleRate   string `json:"default_sale_rate"`
+	DefaultTaxRate    string `json:"default_tax_rate"`
+	ImageAttachmentID string `json:"image_attachment_id"`
+	StockStatus       string `json:"stock_status"`
+	LeadTimeDays      string `json:"lead_time_days"`
 }
 
 func validateProduct(req *productRequest) error {
 	req.SKU = strings.ToUpper(strings.TrimSpace(req.SKU))
 	req.Name = strings.TrimSpace(req.Name)
+	req.ImageAttachmentID = strings.TrimSpace(req.ImageAttachmentID)
 	if req.SKU == "" || len(req.SKU) > 60 || req.Name == "" || len(req.Name) > 200 {
 		return invalid("product", "REQUIRED", "SKU (60 chars) and name (200 chars) are required.")
 	}
@@ -295,6 +313,21 @@ func validateProduct(req *productRequest) error {
 	if _, err := parseDecimal(req.DefaultTaxRate, "default_tax_rate", decimal.Zero, decimal.NewFromInt(100), true); err != nil {
 		return err
 	}
+	if req.StockStatus == "" {
+		req.StockStatus = "made_to_order"
+	}
+	switch req.StockStatus {
+	case "in_stock", "made_to_order", "out_of_stock":
+	default:
+		return invalid("stock_status", "INVALID", "Choose in stock, made to order or out of stock.")
+	}
+	req.LeadTimeDays = strings.TrimSpace(req.LeadTimeDays)
+	if req.LeadTimeDays != "" {
+		days, err := strconv.Atoi(req.LeadTimeDays)
+		if err != nil || days < 0 || days > 365 {
+			return invalid("lead_time_days", "OUT_OF_RANGE", "Lead time must be between 0 and 365 days.")
+		}
+	}
 	return nil
 }
 
@@ -311,15 +344,20 @@ func (a *API) handleCreateProduct(w http.ResponseWriter, r *http.Request, p iden
 		a.fail(w, r, err)
 		return
 	}
+	if err := a.validateImageAttachment(r.Context(), p.ActiveTenant.ID, req.ImageAttachmentID); err != nil {
+		a.fail(w, r, err)
+		return
+	}
 	var id string
 	err := a.pool.QueryRow(r.Context(), `
 		INSERT INTO products
 			(tenant_id, sku, name, category_id, product_type, description, base_unit_id, status,
-			 default_sale_rate, default_tax_rate, created_by)
-		VALUES ($1,$2,$3,NULLIF($4,'')::uuid,$5,$6,NULLIF($7,'')::uuid,$8,$9,$10,$11)
+			 default_sale_rate, default_tax_rate, image_attachment_id, stock_status, lead_time_days, created_by)
+		VALUES ($1,$2,$3,NULLIF($4,'')::uuid,$5,$6,NULLIF($7,'')::uuid,$8,$9,$10,NULLIF($11,'')::uuid,$12,NULLIF($13,'')::int,$14)
 		RETURNING id`,
 		p.ActiveTenant.ID, req.SKU, req.Name, req.CategoryID, req.ProductType, nullIfEmpty(req.Description),
-		req.BaseUnitID, req.Status, nullIfEmpty(req.DefaultSaleRate), req.DefaultTaxRate, p.User.ID).Scan(&id)
+		req.BaseUnitID, req.Status, nullIfEmpty(req.DefaultSaleRate), req.DefaultTaxRate,
+		req.ImageAttachmentID, req.StockStatus, req.LeadTimeDays, p.User.ID).Scan(&id)
 	if err != nil {
 		if identity.IsUniqueViolation(err) {
 			writeError(w, r, http.StatusConflict, "DUPLICATE_SKU", "A product with this SKU already exists.")
@@ -377,18 +415,23 @@ func (a *API) handleUpdateProduct(w http.ResponseWriter, r *http.Request, p iden
 		a.fail(w, r, err)
 		return
 	}
+	if err := a.validateImageAttachment(r.Context(), p.ActiveTenant.ID, req.ImageAttachmentID); err != nil {
+		a.fail(w, r, err)
+		return
+	}
 	var rec productRecord
 	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		var err error
 		rec, err = scanProduct(tx.QueryRow(r.Context(), `
 			UPDATE products SET sku=$3,name=$4,category_id=NULLIF($5,'')::uuid,product_type=$6,
 			 description=$7,base_unit_id=NULLIF($8,'')::uuid,status=$9,default_sale_rate=$10,
-			 default_tax_rate=$11,version=version+1
+			 default_tax_rate=$11,image_attachment_id=NULLIF($12,'')::uuid,
+			 stock_status=$13,lead_time_days=NULLIF($14,'')::int,version=version+1
 			WHERE tenant_id=$1 AND id=$2
 			RETURNING `+productColumns,
 			p.ActiveTenant.ID, id, req.SKU, req.Name, req.CategoryID, req.ProductType,
 			nullIfEmpty(req.Description), req.BaseUnitID, req.Status, nullIfEmpty(req.DefaultSaleRate),
-			req.DefaultTaxRate))
+			req.DefaultTaxRate, req.ImageAttachmentID, req.StockStatus, req.LeadTimeDays))
 		if err != nil {
 			return err
 		}
@@ -512,6 +555,10 @@ func validateMaterial(req *materialRequest) error {
 
 func (a *API) handleCreateMaterial(w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "materials.create") {
+		return
+	}
+	if err := a.checkUsageEntitlement(r.Context(), p.ActiveTenant.ID, metering.Records, 1); err != nil {
+		a.fail(w, r, err)
 		return
 	}
 	var req materialRequest

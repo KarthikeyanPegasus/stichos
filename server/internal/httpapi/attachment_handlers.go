@@ -99,6 +99,10 @@ func (a *API) handleUploadAttachment(w http.ResponseWriter, r *http.Request, p i
 		a.fail(w, r, invalid("file", "TOO_LARGE", "Upload a file up to 10 MB."))
 		return
 	}
+	if err := a.checkUsageEntitlement(r.Context(), p.ActiveTenant.ID, "storage_gb", header.Size); err != nil {
+		a.fail(w, r, err)
+		return
+	}
 	entityType := strings.TrimSpace(r.FormValue("entity_type"))
 	entityID := strings.TrimSpace(r.FormValue("entity_id"))
 	if len(entityType) > 80 {

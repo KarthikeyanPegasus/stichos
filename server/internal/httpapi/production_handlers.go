@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -170,16 +171,18 @@ func (a *API) handleCreateRoute(w http.ResponseWriter, r *http.Request, p identi
 // ---------------------------------------------------------------------------
 
 type workOrderStage struct {
-	ID              string `json:"id"`
-	StageCode       string `json:"stage_code"`
-	Name            string `json:"name"`
-	Sequence        int    `json:"sequence"`
-	PlannedQuantity string `json:"planned_quantity"`
-	InputQuantity   string `json:"input_quantity"`
-	GoodQuantity    string `json:"good_quantity"`
-	ReworkQuantity  string `json:"rework_quantity"`
-	RejectQuantity  string `json:"reject_quantity"`
-	Status          string `json:"status"`
+	ID                 string  `json:"id"`
+	StageCode          string  `json:"stage_code"`
+	Name               string  `json:"name"`
+	Sequence           int     `json:"sequence"`
+	PlannedQuantity    string  `json:"planned_quantity"`
+	InputQuantity      string  `json:"input_quantity"`
+	GoodQuantity       string  `json:"good_quantity"`
+	ReworkQuantity     string  `json:"rework_quantity"`
+	RejectQuantity     string  `json:"reject_quantity"`
+	Status             string  `json:"status"`
+	AssignedWorkerID   *string `json:"assigned_worker_id,omitempty"`
+	AssignedWorkerName *string `json:"assigned_worker_name,omitempty"`
 }
 
 type workOrder struct {
@@ -222,9 +225,12 @@ func (a *API) loadWorkOrder(ctx context.Context, tenantID, id string) (workOrder
 		return workOrder{}, err
 	}
 	rows, err := a.pool.Query(ctx, `
-		SELECT id, stage_code, name, sequence, planned_quantity::text, input_quantity::text,
-		       good_quantity::text, rework_quantity::text, reject_quantity::text, status
-		FROM work_order_stages WHERE tenant_id=$1 AND work_order_id=$2 ORDER BY sequence`, tenantID, id)
+		SELECT ws.id, ws.stage_code, ws.name, ws.sequence, ws.planned_quantity::text,
+		       ws.input_quantity::text, ws.good_quantity::text, ws.rework_quantity::text,
+		       ws.reject_quantity::text, ws.status, ws.assigned_worker_id::text, w.name
+		FROM work_order_stages ws
+		LEFT JOIN workers w ON w.tenant_id = ws.tenant_id AND w.id = ws.assigned_worker_id
+		WHERE ws.tenant_id=$1 AND ws.work_order_id=$2 ORDER BY ws.sequence`, tenantID, id)
 	if err != nil {
 		return workOrder{}, err
 	}
@@ -232,7 +238,8 @@ func (a *API) loadWorkOrder(ctx context.Context, tenantID, id string) (workOrder
 	for rows.Next() {
 		var s workOrderStage
 		if err := rows.Scan(&s.ID, &s.StageCode, &s.Name, &s.Sequence, &s.PlannedQuantity,
-			&s.InputQuantity, &s.GoodQuantity, &s.ReworkQuantity, &s.RejectQuantity, &s.Status); err != nil {
+			&s.InputQuantity, &s.GoodQuantity, &s.ReworkQuantity, &s.RejectQuantity, &s.Status,
+			&s.AssignedWorkerID, &s.AssignedWorkerName); err != nil {
 			return workOrder{}, err
 		}
 		wo.Stages = append(wo.Stages, s)
@@ -632,6 +639,181 @@ type productionEntryRequest struct {
 	Notes            string `json:"notes"`
 }
 
+type productionEntryValues struct {
+	req      productionEntryRequest
+	date     time.Time
+	good     decimal.Decimal
+	reject   decimal.Decimal
+	rework   decimal.Decimal
+	inputQty decimal.Decimal
+	hours    decimal.Decimal
+}
+
+func (a *API) validateProductionEntry(r *http.Request, tenantID string, req productionEntryRequest) (productionEntryValues, error) {
+	var v productionEntryValues
+	if _, err := uuid.Parse(req.WorkOrderID); err != nil {
+		return v, invalid("work_order_id", "INVALID", "Select a valid work order.")
+	}
+	if strings.TrimSpace(req.WorkerID) == "" &&
+		a.tenantPreferenceBool(r, tenantID, "production.entry_requires_worker", false) {
+		return v, invalid("worker_id", "REQUIRED", "This workspace requires a worker on every production entry.")
+	}
+	date, err := parseDate(req.ProductionDate, "production_date")
+	if err != nil {
+		return v, err
+	}
+	for _, f := range []*string{&req.InputQuantity, &req.GoodQuantity, &req.RejectQuantity, &req.ReworkQuantity} {
+		if strings.TrimSpace(*f) == "" {
+			*f = "0"
+		}
+	}
+	good, err := parseDecimal(req.GoodQuantity, "good_quantity", decimal.Zero, decimal.NewFromInt(1_000_000_000), true)
+	if err != nil {
+		return v, err
+	}
+	reject, err := parseDecimal(req.RejectQuantity, "reject_quantity", decimal.Zero, decimal.NewFromInt(1_000_000_000), true)
+	if err != nil {
+		return v, err
+	}
+	rework, err := parseDecimal(req.ReworkQuantity, "rework_quantity", decimal.Zero, decimal.NewFromInt(1_000_000_000), true)
+	if err != nil {
+		return v, err
+	}
+	inputQty, err := parseDecimal(req.InputQuantity, "input_quantity", decimal.Zero, decimal.NewFromInt(1_000_000_000), true)
+	if err != nil {
+		return v, err
+	}
+	hours := decimal.Zero
+	if strings.TrimSpace(req.HoursWorked) != "" {
+		hours, err = parseDecimal(req.HoursWorked, "hours_worked", decimal.Zero, decimal.NewFromInt(1000), true)
+		if err != nil {
+			return v, err
+		}
+	}
+	if good.Add(reject).Add(rework).IsZero() {
+		return v, invalid("good_quantity", "REQUIRED", "Enter at least one output or reject quantity.")
+	}
+	if inputQty.GreaterThan(decimal.Zero) && good.Add(reject).Add(rework).GreaterThan(inputQty) {
+		return v, invalid("input_quantity", "INVALID", "Good, reject and rework quantities cannot exceed input quantity.")
+	}
+	if req.Unit == "" {
+		req.Unit = "pcs"
+	}
+	switch req.Unit {
+	case "rolls", "kg", "pcs":
+	default:
+		return v, invalid("unit", "INVALID", "Unit must be rolls, kg or pcs.")
+	}
+	if req.MachineID != "" {
+		var exists bool
+		if err := a.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM machines WHERE tenant_id=$1 AND id=$2)`,
+			tenantID, req.MachineID).Scan(&exists); err != nil || !exists {
+			return v, invalid("machine_id", "NOT_FOUND", "Machine was not found.")
+		}
+	}
+	if req.ShiftID != "" {
+		var exists bool
+		if err := a.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM tenant_shifts WHERE tenant_id=$1 AND id=$2)`,
+			tenantID, req.ShiftID).Scan(&exists); err != nil || !exists {
+			return v, invalid("shift_id", "NOT_FOUND", "Shift was not found.")
+		}
+	}
+	v.req, v.date, v.good, v.reject, v.rework, v.inputQty, v.hours =
+		req, date, good, reject, rework, inputQty, hours
+	return v, nil
+}
+
+func insertProductionEntry(ctx context.Context, tx pgx.Tx, tenantID, userID string, v productionEntryValues) (string, error) {
+	var entryID string
+	var target decimal.Decimal
+	var woStatus string
+	if err := tx.QueryRow(ctx, `
+		SELECT target_quantity, status FROM work_orders WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+		tenantID, v.req.WorkOrderID).Scan(&target, &woStatus); err != nil {
+		return "", err
+	}
+	if woStatus == "cancelled" || woStatus == "closed" {
+		return "", invalid("work_order_id", "INVALID_STATE", "Production cannot be recorded against a cancelled or closed work order.")
+	}
+	if v.req.WorkOrderStageID != "" {
+		var exists bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM work_order_stages WHERE tenant_id=$1 AND work_order_id=$2 AND id=$3)`,
+			tenantID, v.req.WorkOrderID, v.req.WorkOrderStageID).Scan(&exists); err != nil {
+			return "", err
+		}
+		if !exists {
+			return "", invalid("work_order_stage_id", "NOT_FOUND", "Stage was not found on this work order.")
+		}
+	}
+	if v.req.WorkerID != "" {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workers WHERE tenant_id=$1 AND id=$2)`,
+			tenantID, v.req.WorkerID).Scan(&exists); err != nil {
+			return "", err
+		}
+		if !exists {
+			return "", invalid("worker_id", "NOT_FOUND", "Worker was not found.")
+		}
+	}
+	number, err := numbering.Next(ctx, tx, tenantID, "production_entry", "PE-", 5)
+	if err != nil {
+		return "", err
+	}
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO production_entries
+			(tenant_id, entry_number, work_order_id, work_order_stage_id, worker_id, machine_id,
+			 shift_id, unit, production_date, input_quantity, good_quantity, reject_quantity,
+			 rework_quantity, hours_worked, notes, entered_by)
+		VALUES ($1,$2,$3,NULLIF($4,'')::uuid,NULLIF($5,'')::uuid,NULLIF($6,'')::uuid,
+		        NULLIF($7,'')::uuid,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		RETURNING id`,
+		tenantID, number, v.req.WorkOrderID, v.req.WorkOrderStageID, v.req.WorkerID, v.req.MachineID,
+		v.req.ShiftID, v.req.Unit, v.date, v.inputQty.String(), v.good.String(), v.reject.String(),
+		v.rework.String(), v.hours.String(), nullIfEmpty(v.req.Notes), userID).Scan(&entryID); err != nil {
+		return "", err
+	}
+	if v.req.WorkOrderStageID != "" {
+		if _, err := tx.Exec(ctx, `
+			UPDATE work_order_stages
+			SET input_quantity=input_quantity+$4, good_quantity=good_quantity+$5,
+			    reject_quantity=reject_quantity+$6, rework_quantity=rework_quantity+$7,
+			    status='in_progress', actual_start=COALESCE(actual_start, now())
+			WHERE tenant_id=$1 AND work_order_id=$2 AND id=$3`,
+			tenantID, v.req.WorkOrderID, v.req.WorkOrderStageID,
+			v.inputQty.String(), v.good.String(), v.reject.String(), v.rework.String()); err != nil {
+			return "", err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE work_orders
+		SET completed_quantity=completed_quantity+$3, rejected_quantity=rejected_quantity+$4,
+		    status=CASE WHEN completed_quantity+$3 >= target_quantity THEN 'completed'
+		                WHEN completed_quantity+$3 > 0 THEN 'partially_completed'
+		                ELSE 'in_progress' END,
+		    actual_start=COALESCE(actual_start, now()),
+		    version=version+1
+		WHERE tenant_id=$1 AND id=$2`,
+		tenantID, v.req.WorkOrderID, v.good.String(), v.reject.String()); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO outbox_events (tenant_id, event_key, aggregate_type, aggregate_id, payload)
+		VALUES ($1,'production.entry_posted','production_entry',$2,$3)`,
+		tenantID, entryID, map[string]any{"entry_id": entryID, "work_order_id": v.req.WorkOrderID,
+			"good_quantity": v.good.String(), "reject_quantity": v.reject.String()}); err != nil {
+		return "", err
+	}
+	return entryID, audit.Record(ctx, tx, audit.Entry{
+		TenantID: &tenantID, ActorUserID: &userID,
+		Action: "production.entry_posted", EntityType: "production_entry", EntityID: &entryID,
+		After:         map[string]any{"good_quantity": v.good.String(), "reject_quantity": v.reject.String()},
+		CorrelationID: correlationID(ctx),
+	})
+}
+
 func (a *API) handleCreateProductionEntry(w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "production.create") {
 		return
@@ -641,176 +823,17 @@ func (a *API) handleCreateProductionEntry(w http.ResponseWriter, r *http.Request
 		a.fail(w, r, err)
 		return
 	}
-	if _, err := uuid.Parse(req.WorkOrderID); err != nil {
-		a.fail(w, r, invalid("work_order_id", "INVALID", "Select a valid work order."))
-		return
-	}
-	if strings.TrimSpace(req.WorkerID) == "" &&
-		a.tenantPreferenceBool(r, p.ActiveTenant.ID, "production.entry_requires_worker", false) {
-		a.fail(w, r, invalid("worker_id", "REQUIRED", "This workspace requires a worker on every production entry."))
-		return
-	}
-	date, err := parseDate(req.ProductionDate, "production_date")
-	if err != nil {
-		a.fail(w, r, err)
-		return
-	}
-	for _, f := range []*string{&req.InputQuantity, &req.GoodQuantity, &req.RejectQuantity, &req.ReworkQuantity} {
-		if strings.TrimSpace(*f) == "" {
-			*f = "0"
-		}
-	}
-	good, err := parseDecimal(req.GoodQuantity, "good_quantity", decimal.Zero, decimal.NewFromInt(1_000_000_000), true)
-	if err != nil {
-		a.fail(w, r, err)
-		return
-	}
-	reject, err := parseDecimal(req.RejectQuantity, "reject_quantity", decimal.Zero, decimal.NewFromInt(1_000_000_000), true)
-	if err != nil {
-		a.fail(w, r, err)
-		return
-	}
-	rework, err := parseDecimal(req.ReworkQuantity, "rework_quantity", decimal.Zero, decimal.NewFromInt(1_000_000_000), true)
-	if err != nil {
-		a.fail(w, r, err)
-		return
-	}
-	inputQty, err := parseDecimal(req.InputQuantity, "input_quantity", decimal.Zero, decimal.NewFromInt(1_000_000_000), true)
-	if err != nil {
-		a.fail(w, r, err)
-		return
-	}
-	hours := decimal.Zero
-	if strings.TrimSpace(req.HoursWorked) != "" {
-		hours, err = parseDecimal(req.HoursWorked, "hours_worked", decimal.Zero, decimal.NewFromInt(1000), true)
-		if err != nil {
-			a.fail(w, r, err)
-			return
-		}
-	}
-	if good.Add(reject).Add(rework).IsZero() {
-		a.fail(w, r, invalid("good_quantity", "REQUIRED", "Enter at least one output or reject quantity."))
-		return
-	}
-	if inputQty.GreaterThan(decimal.Zero) && good.Add(reject).Add(rework).GreaterThan(inputQty) {
-		a.fail(w, r, invalid("input_quantity", "INVALID", "Good, reject and rework quantities cannot exceed input quantity."))
-		return
-	}
 	tenantID := p.ActiveTenant.ID
-	if req.Unit == "" {
-		req.Unit = "pcs"
-	}
-	switch req.Unit {
-	case "rolls", "kg", "pcs":
-	default:
-		a.fail(w, r, invalid("unit", "INVALID", "Unit must be rolls, kg or pcs."))
+	values, err := a.validateProductionEntry(r, tenantID, req)
+	if err != nil {
+		a.fail(w, r, err)
 		return
-	}
-	if req.MachineID != "" {
-		var exists bool
-		if err := a.pool.QueryRow(r.Context(), `
-			SELECT EXISTS(SELECT 1 FROM machines WHERE tenant_id=$1 AND id=$2)`,
-			tenantID, req.MachineID).Scan(&exists); err != nil || !exists {
-			a.fail(w, r, invalid("machine_id", "NOT_FOUND", "Machine was not found."))
-			return
-		}
-	}
-	if req.ShiftID != "" {
-		var exists bool
-		if err := a.pool.QueryRow(r.Context(), `
-			SELECT EXISTS(SELECT 1 FROM tenant_shifts WHERE tenant_id=$1 AND id=$2)`,
-			tenantID, req.ShiftID).Scan(&exists); err != nil || !exists {
-			a.fail(w, r, invalid("shift_id", "NOT_FOUND", "Shift was not found."))
-			return
-		}
 	}
 	var entryID string
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
-		var target decimal.Decimal
-		var woStatus string
-		if err := tx.QueryRow(r.Context(), `
-			SELECT target_quantity, status FROM work_orders WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
-			tenantID, req.WorkOrderID).Scan(&target, &woStatus); err != nil {
-			return err
-		}
-		if woStatus == "cancelled" || woStatus == "closed" {
-			return invalid("work_order_id", "INVALID_STATE", "Production cannot be recorded against a cancelled or closed work order.")
-		}
-		if req.WorkOrderStageID != "" {
-			var exists bool
-			if err := tx.QueryRow(r.Context(), `
-				SELECT EXISTS(SELECT 1 FROM work_order_stages WHERE tenant_id=$1 AND work_order_id=$2 AND id=$3)`,
-				tenantID, req.WorkOrderID, req.WorkOrderStageID).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
-				return invalid("work_order_stage_id", "NOT_FOUND", "Stage was not found on this work order.")
-			}
-		}
-		if req.WorkerID != "" {
-			var exists bool
-			if err := tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM workers WHERE tenant_id=$1 AND id=$2)`,
-				tenantID, req.WorkerID).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
-				return invalid("worker_id", "NOT_FOUND", "Worker was not found.")
-			}
-		}
-		number, err := numbering.Next(r.Context(), tx, tenantID, "production_entry", "PE-", 5)
-		if err != nil {
-			return err
-		}
-		if err := tx.QueryRow(r.Context(), `
-			INSERT INTO production_entries
-				(tenant_id, entry_number, work_order_id, work_order_stage_id, worker_id, machine_id,
-				 shift_id, unit, production_date, input_quantity, good_quantity, reject_quantity,
-				 rework_quantity, hours_worked, notes, entered_by)
-			VALUES ($1,$2,$3,NULLIF($4,'')::uuid,NULLIF($5,'')::uuid,NULLIF($6,'')::uuid,
-			        NULLIF($7,'')::uuid,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-			RETURNING id`,
-			tenantID, number, req.WorkOrderID, req.WorkOrderStageID, req.WorkerID, req.MachineID,
-			req.ShiftID, req.Unit, date, inputQty.String(), good.String(), reject.String(),
-			rework.String(), hours.String(), nullIfEmpty(req.Notes), p.User.ID).Scan(&entryID); err != nil {
-			return err
-		}
-		if req.WorkOrderStageID != "" {
-			if _, err := tx.Exec(r.Context(), `
-				UPDATE work_order_stages
-				SET input_quantity=input_quantity+$4, good_quantity=good_quantity+$5,
-				    reject_quantity=reject_quantity+$6, rework_quantity=rework_quantity+$7,
-				    status='in_progress', actual_start=COALESCE(actual_start, now())
-				WHERE tenant_id=$1 AND work_order_id=$2 AND id=$3`,
-				tenantID, req.WorkOrderID, req.WorkOrderStageID,
-				inputQty.String(), good.String(), reject.String(), rework.String()); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(r.Context(), `
-			UPDATE work_orders
-			SET completed_quantity=completed_quantity+$3, rejected_quantity=rejected_quantity+$4,
-			    status=CASE WHEN completed_quantity+$3 >= target_quantity THEN 'completed'
-			                WHEN completed_quantity+$3 > 0 THEN 'partially_completed'
-			                ELSE 'in_progress' END,
-			    actual_start=COALESCE(actual_start, now()),
-			    version=version+1
-			WHERE tenant_id=$1 AND id=$2`,
-			tenantID, req.WorkOrderID, good.String(), reject.String()); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(r.Context(), `
-			INSERT INTO outbox_events (tenant_id, event_key, aggregate_type, aggregate_id, payload)
-			VALUES ($1,'production.entry_posted','production_entry',$2,$3)`,
-			tenantID, entryID, map[string]any{"entry_id": entryID, "work_order_id": req.WorkOrderID,
-				"good_quantity": good.String(), "reject_quantity": reject.String()}); err != nil {
-			return err
-		}
-		return audit.Record(r.Context(), tx, audit.Entry{
-			TenantID: &tenantID, ActorUserID: &p.User.ID,
-			Action: "production.entry_posted", EntityType: "production_entry", EntityID: &entryID,
-			After:         map[string]any{"good_quantity": good.String(), "reject_quantity": reject.String()},
-			CorrelationID: correlationID(r.Context()),
-		})
+		var err error
+		entryID, err = insertProductionEntry(r.Context(), tx, tenantID, p.User.ID, values)
+		return err
 	})
 	if err != nil {
 		a.fail(w, r, err)
@@ -823,6 +846,64 @@ func (a *API) handleCreateProductionEntry(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeData(w, http.StatusCreated, e, nil)
+}
+
+// handleBulkProductionEntries records up to 50 rows in one transaction. It is
+// used by the supervisor quick grid and by offline queue flushes.
+func (a *API) handleBulkProductionEntries(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "production.create") {
+		return
+	}
+	var req struct {
+		Entries []productionEntryRequest `json:"entries"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if len(req.Entries) == 0 || len(req.Entries) > 50 {
+		a.fail(w, r, invalid("entries", "OUT_OF_RANGE", "Submit between 1 and 50 production rows."))
+		return
+	}
+	tenantID := p.ActiveTenant.ID
+	values := make([]productionEntryValues, 0, len(req.Entries))
+	for i, entry := range req.Entries {
+		validated, err := a.validateProductionEntry(r, tenantID, entry)
+		if err != nil {
+			if verr, ok := err.(*validationError); ok && len(verr.Fields) > 0 {
+				verr.Fields[0].Field = "entries[" + strconv.Itoa(i) + "]." + verr.Fields[0].Field
+			}
+			a.fail(w, r, err)
+			return
+		}
+		values = append(values, validated)
+	}
+	ids := make([]string, 0, len(values))
+	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		for _, v := range values {
+			id, err := insertProductionEntry(r.Context(), tx, tenantID, p.User.ID, v)
+			if err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return nil
+	})
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	entries := make([]productionEntry, 0, len(ids))
+	for _, id := range ids {
+		e, err := scanProductionEntry(a.pool.QueryRow(r.Context(), productionEntrySelect+`
+			WHERE e.tenant_id=$1 AND e.id=$2`, tenantID, id))
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		entries = append(entries, e)
+	}
+	writeData(w, http.StatusCreated, entries, nil)
 }
 
 func (a *API) handleProductionDailySummary(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -1215,4 +1296,132 @@ func (a *API) handleDeleteRoute(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleCopyProductionDay duplicates the most recent production day onto a new
+// date. It is intended for supervisors repeating a shift setup.
+func (a *API) handleCopyProductionDay(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "production.create") {
+		return
+	}
+	var req struct {
+		ProductionDate string `json:"production_date"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	target, err := parseDate(req.ProductionDate, "production_date")
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	tenantID := p.ActiveTenant.ID
+	var previous *string
+	if err := a.pool.QueryRow(r.Context(), `
+		SELECT max(production_date)::text FROM production_entries
+		WHERE tenant_id = $1 AND production_date < $2 AND status = 'posted'`,
+		tenantID, target).Scan(&previous); err != nil || previous == nil {
+		a.fail(w, r, invalid("production_date", "NOT_FOUND", "There is no earlier production day to copy."))
+		return
+	}
+	type sourceEntry struct {
+		WorkOrderID, StageID, WorkerID, MachineID, ShiftID, Unit, Input, Good, Reject, Rework, Hours, Notes *string
+	}
+	rows, err := a.pool.Query(r.Context(), `
+		SELECT work_order_id::text, COALESCE(work_order_stage_id::text,''), COALESCE(worker_id::text,''),
+		       COALESCE(machine_id::text,''), COALESCE(shift_id::text,''), unit,
+		       input_quantity::text, good_quantity::text, reject_quantity::text,
+		       rework_quantity::text, hours_worked::text, COALESCE(notes,'')
+		FROM production_entries
+		WHERE tenant_id = $1 AND production_date = $2 AND status = 'posted'
+		ORDER BY created_at`, tenantID, *previous)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	defer rows.Close()
+	entries := []sourceEntry{}
+	for rows.Next() {
+		var e sourceEntry
+		if err := rows.Scan(&e.WorkOrderID, &e.StageID, &e.WorkerID, &e.MachineID, &e.ShiftID,
+			&e.Unit, &e.Input, &e.Good, &e.Reject, &e.Rework, &e.Hours, &e.Notes); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		entries = append(entries, e)
+	}
+	if err := rows.Err(); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	copied := 0
+	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		for _, e := range entries {
+			number, err := numbering.Next(r.Context(), tx, tenantID, "production_entry", "PE-", 5)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(r.Context(), `
+				INSERT INTO production_entries
+					(tenant_id, entry_number, work_order_id, work_order_stage_id, worker_id, machine_id,
+					 shift_id, unit, production_date, input_quantity, good_quantity, reject_quantity,
+					 rework_quantity, hours_worked, notes, entered_by)
+				VALUES ($1,$2,$3,NULLIF($4,'')::uuid,NULLIF($5,'')::uuid,NULLIF($6,'')::uuid,
+				        NULLIF($7,'')::uuid,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+				tenantID, number, *e.WorkOrderID, *e.StageID, *e.WorkerID, *e.MachineID, *e.ShiftID,
+				*e.Unit, target, *e.Input, *e.Good, *e.Reject, *e.Rework, *e.Hours, *e.Notes, p.User.ID); err != nil {
+				return err
+			}
+			copied++
+		}
+		return nil
+	})
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeData(w, http.StatusCreated, map[string]any{
+		"copied": copied, "from_date": *previous, "to_date": target.Format("2006-01-02"),
+	}, nil)
+}
+
+func (a *API) handleAssignStageWorker(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "production.edit") {
+		return
+	}
+	stageID := r.PathValue("id")
+	if _, err := uuid.Parse(stageID); err != nil {
+		a.fail(w, r, errNotFound)
+		return
+	}
+	var req struct {
+		WorkerID string `json:"worker_id"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	req.WorkerID = strings.TrimSpace(req.WorkerID)
+	if req.WorkerID != "" {
+		var exists bool
+		if err := a.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM workers WHERE tenant_id=$1 AND id=$2 AND status='active')`,
+			p.ActiveTenant.ID, req.WorkerID).Scan(&exists); err != nil || !exists {
+			a.fail(w, r, invalid("worker_id", "NOT_FOUND", "Worker was not found."))
+			return
+		}
+	}
+	tag, err := a.pool.Exec(r.Context(), `
+		UPDATE work_order_stages SET assigned_worker_id=NULLIF($3,'')::uuid
+		WHERE tenant_id=$1 AND id=$2`, p.ActiveTenant.ID, stageID, req.WorkerID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		a.fail(w, r, errNotFound)
+		return
+	}
+	writeData(w, http.StatusOK, map[string]string{"status": "assigned"}, nil)
 }

@@ -10,8 +10,11 @@ import (
 
 var integrationProviders = map[string]map[string]bool{
 	"payment":      {"razorpay": true, "stripe": true, "paypal": true},
-	"calendar":     {"google_calendar": true, "ical": true},
+	"calendar":     {"google_calendar": true, "outlook_calendar": true, "ical": true},
 	"notification": {"webhook": true, "whatsapp": true},
+	"accounting":   {"zoho_books": true, "quickbooks": true},
+	"logistics":    {"shiprocket": true, "delhivery": true, "generic": true},
+	"commerce":     {"shopify": true, "woocommerce": true},
 }
 
 type tenantIntegration struct {

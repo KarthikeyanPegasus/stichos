@@ -160,19 +160,26 @@ type inspection struct {
 	Result            string    `json:"result"`
 	Inspector         *string   `json:"inspector,omitempty"`
 	Notes             *string   `json:"notes,omitempty"`
+	AQLPlanID         *string   `json:"aql_plan_id,omitempty"`
+	LotSize           *string   `json:"lot_size,omitempty"`
+	SampleSize        *int      `json:"sample_size,omitempty"`
+	AcceptNumber      *int      `json:"accept_number,omitempty"`
+	RejectNumber      *int      `json:"reject_number,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
 }
 
 const inspectionSelect = `
 	SELECT id, inspection_number, work_order_id, sales_order_id, inspection_date::text,
 	       inspected_quantity::text, passed_quantity::text, failed_quantity::text,
-	       result, inspector, notes, created_at
+	       result, inspector, notes, aql_plan_id, lot_size::text, sample_size,
+	       accept_number, reject_number, created_at
 	FROM qc_inspections`
 
 func scanInspection(row rowScanner) (inspection, error) {
 	var i inspection
 	err := row.Scan(&i.ID, &i.InspectionNumber, &i.WorkOrderID, &i.SalesOrderID, &i.InspectionDate,
-		&i.InspectedQuantity, &i.PassedQuantity, &i.FailedQuantity, &i.Result, &i.Inspector, &i.Notes, &i.CreatedAt)
+		&i.InspectedQuantity, &i.PassedQuantity, &i.FailedQuantity, &i.Result, &i.Inspector, &i.Notes,
+		&i.AQLPlanID, &i.LotSize, &i.SampleSize, &i.AcceptNumber, &i.RejectNumber, &i.CreatedAt)
 	return i, err
 }
 
@@ -210,6 +217,8 @@ type inspectionRequest struct {
 	Result            string `json:"result"`
 	Inspector         string `json:"inspector"`
 	Notes             string `json:"notes"`
+	LotSize           string `json:"lot_size"`
+	AQLPlanID         string `json:"aql_plan_id"`
 }
 
 func (a *API) handleCreateInspection(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -258,6 +267,36 @@ func (a *API) handleCreateInspection(w http.ResponseWriter, r *http.Request, p i
 		return
 	}
 	tenantID := p.ActiveTenant.ID
+	var planID any
+	var lotSizeArg any
+	var sampleSizeArg, acceptArg, rejectArg any
+	if strings.TrimSpace(req.LotSize) != "" {
+		lotSize, err := parseDecimal(req.LotSize, "lot_size", decimal.Zero, decimal.NewFromInt(1_000_000_000), false)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		lotSizeArg = lotSize.StringFixed(6)
+		var resolvedID string
+		var sample, accept, reject int
+		if err := a.pool.QueryRow(r.Context(), `
+			SELECT id::text, sample_size, accept_number, reject_number FROM aql_plans
+			WHERE aql=2.5 AND $1::numeric >= lot_min AND $1::numeric <= lot_max
+			ORDER BY lot_min LIMIT 1`, lotSize.String()).Scan(&resolvedID, &sample, &accept, &reject); err == nil {
+			planID = resolvedID
+			sampleSizeArg = sample
+			acceptArg = accept
+			rejectArg = reject
+		}
+	} else if strings.TrimSpace(req.AQLPlanID) != "" {
+		if _, err := uuid.Parse(req.AQLPlanID); err != nil {
+			a.fail(w, r, invalid("aql_plan_id", "INVALID", "Select a valid AQL plan."))
+			return
+		}
+		planID = req.AQLPlanID
+		_ = a.pool.QueryRow(r.Context(), `SELECT sample_size, accept_number, reject_number FROM aql_plans WHERE id=$1`,
+			req.AQLPlanID).Scan(&sampleSizeArg, &acceptArg, &rejectArg)
+	}
 	var id string
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		number, err := numbering.Next(r.Context(), tx, tenantID, "qc_inspection", "QCI-", 5)
@@ -267,12 +306,15 @@ func (a *API) handleCreateInspection(w http.ResponseWriter, r *http.Request, p i
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO qc_inspections
 				(tenant_id, inspection_number, template_id, work_order_id, sales_order_id, inspection_date,
-				 inspected_quantity, passed_quantity, failed_quantity, result, inspector, notes, created_by)
-			VALUES ($1,$2,NULLIF($3,'')::uuid,NULLIF($4,'')::uuid,NULLIF($5,'')::uuid,$6,$7,$8,$9,$10,$11,$12,$13)
+				 inspected_quantity, passed_quantity, failed_quantity, result, inspector, notes,
+				 aql_plan_id, lot_size, sample_size, accept_number, reject_number, created_by)
+			VALUES ($1,$2,NULLIF($3,'')::uuid,NULLIF($4,'')::uuid,NULLIF($5,'')::uuid,$6,$7,$8,$9,$10,$11,$12,
+			        NULLIF($13,'')::uuid,$14,$15,$16,$17,$18)
 			RETURNING id`,
 			tenantID, number, req.TemplateID, req.WorkOrderID, req.SalesOrderID, date,
 			inspected.String(), passed.String(), failed.String(), req.Result,
-			nullIfEmpty(req.Inspector), nullIfEmpty(req.Notes), p.User.ID).Scan(&id); err != nil {
+			nullIfEmpty(req.Inspector), nullIfEmpty(req.Notes), planID, lotSizeArg,
+			sampleSizeArg, acceptArg, rejectArg, p.User.ID).Scan(&id); err != nil {
 			return err
 		}
 		event := "qc.passed"
@@ -401,6 +443,10 @@ type reworkOrder struct {
 	DueDate          *string   `json:"due_date,omitempty"`
 	AcceptedQuantity string    `json:"accepted_quantity"`
 	ScrapQuantity    string    `json:"scrap_quantity"`
+	ReasonCode       *string   `json:"reason_code,omitempty"`
+	ReasonName       *string   `json:"reason_name,omitempty"`
+	CostPerUnit      string    `json:"cost_per_unit"`
+	TotalCost        string    `json:"total_cost"`
 	Notes            *string   `json:"notes,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 }
@@ -410,9 +456,13 @@ func (a *API) handleListRework(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 	rows, err := a.pool.Query(r.Context(), `
-		SELECT id, rework_number, defect_id, work_order_id, quantity::text, assigned_to, status,
-		       due_date::text, accepted_quantity::text, scrap_quantity::text, notes, created_at
-		FROM rework_orders WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 200`, p.ActiveTenant.ID)
+		SELECT r.id, r.rework_number, r.defect_id, r.work_order_id, r.quantity::text, r.assigned_to, r.status,
+		       r.due_date::text, r.accepted_quantity::text, r.scrap_quantity::text,
+		       r.reason_code_id, c.name, r.cost_per_unit::text,
+		       (r.quantity * r.cost_per_unit)::text, r.notes, r.created_at
+		FROM rework_orders r
+		LEFT JOIN rework_reason_codes c ON c.code=r.reason_code_id
+		WHERE r.tenant_id=$1 ORDER BY r.created_at DESC LIMIT 200`, p.ActiveTenant.ID)
 	if err != nil {
 		a.fail(w, r, err)
 		return
@@ -423,10 +473,11 @@ func (a *API) handleListRework(w http.ResponseWriter, r *http.Request, p identit
 		var rw reworkOrder
 		if err := rows.Scan(&rw.ID, &rw.ReworkNumber, &rw.DefectID, &rw.WorkOrderID, &rw.Quantity,
 			&rw.AssignedTo, &rw.Status, &rw.DueDate, &rw.AcceptedQuantity, &rw.ScrapQuantity,
-			&rw.Notes, &rw.CreatedAt); err != nil {
+			&rw.ReasonCode, &rw.ReasonName, &rw.CostPerUnit, &rw.TotalCost, &rw.Notes, &rw.CreatedAt); err != nil {
 			a.fail(w, r, err)
 			return
 		}
+		rw.TotalCost = decimal.RequireFromString(rw.TotalCost).StringFixed(2)
 		out = append(out, rw)
 	}
 	writeData(w, http.StatusOK, out, nil)
@@ -443,6 +494,8 @@ func (a *API) handleCreateRework(w http.ResponseWriter, r *http.Request, p ident
 		AssignedTo  string `json:"assigned_to"`
 		DueDate     string `json:"due_date"`
 		Notes       string `json:"notes"`
+		ReasonCode  string `json:"reason_code"`
+		CostPerUnit string `json:"cost_per_unit"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		a.fail(w, r, err)
@@ -452,6 +505,15 @@ func (a *API) handleCreateRework(w http.ResponseWriter, r *http.Request, p ident
 	if err != nil {
 		a.fail(w, r, err)
 		return
+	}
+	cost := decimal.Zero
+	if strings.TrimSpace(req.CostPerUnit) != "" {
+		parsed, err := parseDecimal(req.CostPerUnit, "cost_per_unit", decimal.Zero, decimal.NewFromInt(1_000_000_000), true)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		cost = parsed
 	}
 	var due *time.Time
 	if req.DueDate != "" {
@@ -471,11 +533,13 @@ func (a *API) handleCreateRework(w http.ResponseWriter, r *http.Request, p ident
 		}
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO rework_orders
-				(tenant_id, rework_number, defect_id, work_order_id, quantity, assigned_to, due_date, notes)
-			VALUES ($1,$2,NULLIF($3,'')::uuid,NULLIF($4,'')::uuid,$5,NULLIF($6,'')::uuid,$7,$8)
+				(tenant_id, rework_number, defect_id, work_order_id, quantity, assigned_to, due_date,
+				 reason_code_id, cost_per_unit, notes)
+			VALUES ($1,$2,NULLIF($3,'')::uuid,NULLIF($4,'')::uuid,$5,NULLIF($6,'')::uuid,$7,
+			        NULLIF($8,''),$9,$10)
 			RETURNING id`,
 			tenantID, number, req.DefectID, req.WorkOrderID, qty.String(), req.AssignedTo, due,
-			nullIfEmpty(req.Notes)).Scan(&id); err != nil {
+			req.ReasonCode, cost.StringFixed(4), nullIfEmpty(req.Notes)).Scan(&id); err != nil {
 			return err
 		}
 		return audit.Record(r.Context(), tx, audit.Entry{

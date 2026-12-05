@@ -22,16 +22,20 @@ import (
 )
 
 type importJob struct {
-	ID           string     `json:"id"`
-	ImportType   string     `json:"import_type"`
-	FileName     string     `json:"file_name"`
-	Status       string     `json:"status"`
-	TotalRows    int        `json:"total_rows"`
-	ValidRows    int        `json:"valid_rows"`
-	ErrorRows    int        `json:"error_rows"`
-	ImportedRows int        `json:"imported_rows"`
-	CreatedAt    time.Time  `json:"created_at"`
-	CompletedAt  *time.Time `json:"completed_at,omitempty"`
+	ID              string     `json:"id"`
+	ImportType      string     `json:"import_type"`
+	FileName        string     `json:"file_name"`
+	Status          string     `json:"status"`
+	TotalRows       int        `json:"total_rows"`
+	ValidRows       int        `json:"valid_rows"`
+	ErrorRows       int        `json:"error_rows"`
+	ImportedRows    int        `json:"imported_rows"`
+	ColumnMapping   any        `json:"column_mapping,omitempty"`
+	RollbackStatus  *string    `json:"rollback_status,omitempty"`
+	RolledBackAt    *time.Time `json:"rolled_back_at,omitempty"`
+	RollbackMessage *string    `json:"rollback_message,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	CompletedAt     *time.Time `json:"completed_at,omitempty"`
 }
 
 func (a *API) handleImportCustomers(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -58,16 +62,17 @@ func (a *API) handleImportCustomers(w http.ResponseWriter, r *http.Request, p id
 	for i, h := range records[0] {
 		headers[strings.ToLower(strings.TrimSpace(h))] = i
 	}
-	if _, ok := headers["name"]; !ok {
-		a.fail(w, r, invalid("file", "MISSING_COLUMN", "CSV must contain a name column."))
+	mapping, err := parseImportMapping(r)
+	if err != nil {
+		a.fail(w, r, err)
 		return
 	}
-	value := func(row []string, key string) string {
-		idx, ok := headers[key]
-		if !ok || idx >= len(row) {
-			return ""
-		}
-		return strings.TrimSpace(row[idx])
+	if _, ok := headers["name"]; !ok && mapping["name"] == "" {
+		a.fail(w, r, invalid("file", "MISSING_COLUMN", "Map a column to the customer name field."))
+		return
+	}
+	value := func(source map[string]string, key string) string {
+		return strings.TrimSpace(source[key])
 	}
 
 	type rowData struct {
@@ -83,18 +88,13 @@ func (a *API) handleImportCustomers(w http.ResponseWriter, r *http.Request, p id
 		if len(record) == 0 || (len(record) == 1 && strings.TrimSpace(record[0]) == "") {
 			continue
 		}
-		source := map[string]string{}
-		for key, idx := range headers {
-			if idx < len(record) {
-				source[key] = strings.TrimSpace(record[idx])
-			}
-		}
-		name := value(record, "name")
-		code := strings.ToUpper(value(record, "code"))
-		email := strings.ToLower(value(record, "email"))
-		gstin := strings.ToUpper(value(record, "gstin"))
-		credit := value(record, "credit_limit")
-		termsRaw := value(record, "payment_terms_days")
+		source := importRowSource(headers, record, mapping)
+		name := value(source, "name")
+		code := strings.ToUpper(value(source, "code"))
+		email := strings.ToLower(value(source, "email"))
+		gstin := strings.ToUpper(value(source, "gstin"))
+		credit := value(source, "credit_limit")
+		termsRaw := value(source, "payment_terms_days")
 		terms := 0
 		msg := ""
 		if name == "" {
@@ -116,9 +116,9 @@ func (a *API) handleImportCustomers(w http.ResponseWriter, r *http.Request, p id
 			}
 		}
 		normalized := map[string]any{
-			"code": code, "name": name, "phone": value(record, "phone"), "email": email,
+			"code": code, "name": name, "phone": value(source, "phone"), "email": email,
 			"gstin": gstin, "credit_limit": credit, "payment_terms_days": terms,
-			"notes": value(record, "notes"),
+			"notes": value(source, "notes"),
 		}
 		status := "valid"
 		if msg != "" {
@@ -143,9 +143,9 @@ func (a *API) handleImportCustomers(w http.ResponseWriter, r *http.Request, p id
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO import_jobs
-				(tenant_id, import_type, file_name, status, total_rows, valid_rows, error_rows, created_by)
-			VALUES ($1,'customers',$2,$3,$4,$5,$6,$7) RETURNING id`,
-			tenantID, header.Filename, jobStatus, len(rows), valid, failed, p.User.ID).Scan(&jobID); err != nil {
+				(tenant_id, import_type, file_name, status, total_rows, valid_rows, error_rows, column_mapping, created_by)
+			VALUES ($1,'customers',$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+			tenantID, header.Filename, jobStatus, len(rows), valid, failed, mappingJSON(mapping), p.User.ID).Scan(&jobID); err != nil {
 			return err
 		}
 		for _, row := range rows {
@@ -214,10 +214,12 @@ func readImportRows(file interface{ Read([]byte) (int, error) }, filename string
 func (a *API) loadImportJob(r *http.Request, tenantID, id string) (map[string]any, error) {
 	var job importJob
 	err := a.pool.QueryRow(r.Context(), `
-		SELECT id, import_type, file_name, status, total_rows, valid_rows, error_rows, imported_rows, created_at, completed_at
+		SELECT id, import_type, file_name, status, total_rows, valid_rows, error_rows, imported_rows,
+		       column_mapping, rollback_status, rolled_back_at, rollback_message, created_at, completed_at
 		FROM import_jobs WHERE tenant_id=$1 AND id=$2`, tenantID, id).
 		Scan(&job.ID, &job.ImportType, &job.FileName, &job.Status, &job.TotalRows,
-			&job.ValidRows, &job.ErrorRows, &job.ImportedRows, &job.CreatedAt, &job.CompletedAt)
+			&job.ValidRows, &job.ErrorRows, &job.ImportedRows, &job.ColumnMapping,
+			&job.RollbackStatus, &job.RolledBackAt, &job.RollbackMessage, &job.CreatedAt, &job.CompletedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +252,8 @@ func (a *API) handleListImportJobs(w http.ResponseWriter, r *http.Request, p ide
 		return
 	}
 	rows, err := a.pool.Query(r.Context(), `
-		SELECT id, import_type, file_name, status, total_rows, valid_rows, error_rows, imported_rows, created_at, completed_at
+		SELECT id, import_type, file_name, status, total_rows, valid_rows, error_rows, imported_rows,
+		       column_mapping, rollback_status, rolled_back_at, rollback_message, created_at, completed_at
 		FROM import_jobs WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 50`, p.ActiveTenant.ID)
 	if err != nil {
 		a.fail(w, r, err)
@@ -261,7 +264,8 @@ func (a *API) handleListImportJobs(w http.ResponseWriter, r *http.Request, p ide
 	for rows.Next() {
 		var job importJob
 		if err := rows.Scan(&job.ID, &job.ImportType, &job.FileName, &job.Status, &job.TotalRows,
-			&job.ValidRows, &job.ErrorRows, &job.ImportedRows, &job.CreatedAt, &job.CompletedAt); err != nil {
+			&job.ValidRows, &job.ErrorRows, &job.ImportedRows, &job.ColumnMapping,
+			&job.RollbackStatus, &job.RolledBackAt, &job.RollbackMessage, &job.CreatedAt, &job.CompletedAt); err != nil {
 			a.fail(w, r, err)
 			return
 		}
@@ -393,6 +397,9 @@ func (a *API) handleConfirmImport(w http.ResponseWriter, r *http.Request, p iden
 				tenantID, item.id); err != nil {
 				return err
 			}
+			if err := recordImportEntity(r, tx, tenantID, id, item.id, "customers", customerID); err != nil {
+				return err
+			}
 			imported++
 		}
 		jobStatus := "completed"
@@ -510,6 +517,12 @@ func (a *API) handleCreateExport(w http.ResponseWriter, r *http.Request, p ident
 		a.fail(w, r, err)
 		return
 	}
+	_ = audit.Record(r.Context(), a.pool, audit.Entry{
+		TenantID: &tenantID, ActorUserID: &p.User.ID,
+		Action: "data.exported", EntityType: "export_job", EntityID: &exportID,
+		After:         map[string]any{"dataset": req.Dataset, "format": req.Format, "row_count": len(rows) - 1},
+		CorrelationID: correlationID(r.Context()),
+	})
 	writeData(w, http.StatusCreated, map[string]any{
 		"id": exportID, "dataset": req.Dataset, "format": req.Format, "file_name": filename,
 		"row_count": len(rows) - 1, "download_url": "/api/v1/exports/" + exportID + "/download",
@@ -587,4 +600,61 @@ func (a *API) handleDownloadExport(w http.ResponseWriter, r *http.Request, p ide
 	} else {
 		_, _ = w.Write([]byte(content))
 	}
+}
+
+// parseImportMapping reads the optional guided column mapping from a multipart
+// request. The JSON object maps canonical target fields to source column names.
+func parseImportMapping(r *http.Request) (map[string]string, error) {
+	raw := strings.TrimSpace(r.FormValue("mapping"))
+	mapping := map[string]string{}
+	if raw == "" {
+		return mapping, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &mapping); err != nil {
+		return nil, invalid("mapping", "INVALID", "Column mapping must be a JSON object of target field to source column.")
+	}
+	if len(mapping) > 80 {
+		return nil, invalid("mapping", "OUT_OF_RANGE", "Column mapping contains too many fields.")
+	}
+	clean := map[string]string{}
+	for target, column := range mapping {
+		target = strings.ToLower(strings.TrimSpace(target))
+		column = strings.TrimSpace(column)
+		if target == "" {
+			continue
+		}
+		if column != "" {
+			clean[target] = column
+		}
+	}
+	return clean, nil
+}
+
+func mappingJSON(mapping map[string]string) string {
+	data, _ := json.Marshal(mapping)
+	return string(data)
+}
+
+func importRowSource(headers map[string]int, record []string, mapping map[string]string) map[string]string {
+	source := map[string]string{}
+	for key, idx := range headers {
+		if idx < len(record) {
+			source[key] = strings.TrimSpace(record[idx])
+		}
+	}
+	for target, column := range mapping {
+		idx, ok := headers[strings.ToLower(column)]
+		if !ok || idx >= len(record) {
+			continue
+		}
+		source[target] = strings.TrimSpace(record[idx])
+	}
+	return source
+}
+
+func recordImportEntity(r *http.Request, tx pgx.Tx, tenantID, jobID, rowID, entityType, entityID string) error {
+	_, err := tx.Exec(r.Context(), `
+		INSERT INTO import_job_entities (tenant_id, job_id, row_id, entity_type, entity_id)
+		VALUES ($1,$2,$3,$4,$5)`, tenantID, jobID, rowID, entityType, entityID)
+	return err
 }

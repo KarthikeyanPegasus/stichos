@@ -1,10 +1,20 @@
 import { FormEvent, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { ApiError, Me, PlatformCoupon, PlatformMetrics, PlatformPlan, PlatformTenant, platformApi } from "./api";
+import { AlertRule, ApiError, DPAAcceptance, FeatureFlag, ImpersonationEvent, Me, PlatformAlert, PlatformCoupon, PlatformMetrics, PlatformPlan, PlatformTenant, ServiceIncident, platformApi, setImpersonationToken } from "./api";
 import { formatDate, formatMoney, humanize, statusTone } from "./format";
+import { TenantHealth } from "./TenantHealth";
+import { Partners } from "./Partners";
 
 type Props = { me: Me };
-type Tab = "overview" | "tenants" | "plans";
+type Tab = "overview" | "tenants" | "health" | "partners" | "plans" | "incidents" | "alerts" | "flags";
+const incidentComponents = [
+  { key: "api", label: "API and integrations" },
+  { key: "admin", label: "Admin workspace" },
+  { key: "storefront", label: "Buyer storefront" },
+  { key: "portal", label: "Buyer portal" },
+  { key: "payments", label: "Payments" },
+  { key: "notifications", label: "Email and notifications" },
+];
 
 const statuses = ["pending_setup", "trial", "active", "past_due", "suspended", "closed"];
 const enforcements = ["block", "warn", "overage"];
@@ -13,18 +23,28 @@ export function Platform({ me }: Props) {
   const [tab, setTab] = useState<Tab>("overview");
   const [metrics, setMetrics] = useState<PlatformMetrics | null>(null);
   const [tenants, setTenants] = useState<PlatformTenant[]>([]);
+  const [impersonationEvents, setImpersonationEvents] = useState<ImpersonationEvent[]>([]);
+  const [dpaAcceptances, setDpaAcceptances] = useState<DPAAcceptance[]>([]);
+  const [incidents, setIncidents] = useState<ServiceIncident[]>([]);
+  const [alerts, setAlerts] = useState<PlatformAlert[]>([]);
+  const [alertRules, setAlertRules] = useState<AlertRule[]>([]);
+  const [featureFlags, setFeatureFlags] = useState<FeatureFlag[]>([]);
+  const [flagForm, setFlagForm] = useState({ key: "", name: "", description: "", default_enabled: false, rollout_percent: "0", plan_codes: "" });
+  const [incidentForm, setIncidentForm] = useState({
+    title: "", severity: "minor", status: "investigating", impact_summary: "", components: [] as string[],
+  });
   const [plans, setPlans] = useState<PlatformPlan[]>([]);
   const [coupons, setCoupons] = useState<PlatformCoupon[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [planForm, setPlanForm] = useState({ code: "", name: "", price: "999", trial_days: "14", billing_interval: "monthly", users: "", locations: "" });
+  const [planForm, setPlanForm] = useState({ code: "", name: "", price: "999", trial_days: "14", billing_interval: "monthly", tax_rate: "18", hsn_sac: "998314", users: "", locations: "" });
   const [couponForm, setCouponForm] = useState({
     plan_code: "", code: "", description: "", discount_type: "percent", discount_value: "10",
     max_redemptions: "", starts_at: "", ends_at: "",
   });
   const [editing, setEditing] = useState<PlatformPlan | null>(null);
-  const [editForm, setEditForm] = useState({ name: "", description: "", price: "", trial_days: "14", billing_interval: "monthly", status: "active", users: "", locations: "", enforcement: "block" });
+  const [editForm, setEditForm] = useState({ name: "", description: "", price: "", trial_days: "14", billing_interval: "monthly", status: "active", tax_rate: "18", hsn_sac: "998314", users: "", locations: "", enforcement: "block" });
 
   useEffect(() => { void load(); }, []);
 
@@ -51,6 +71,12 @@ export function Platform({ me }: Props) {
       setPlans(planRes?.data ?? []);
       setMetrics(metricRes?.data ?? null);
       setCoupons((await platformApi.coupons().catch(() => null))?.data ?? []);
+      setImpersonationEvents((await platformApi.impersonationEvents().catch(() => null))?.data ?? []);
+      setDpaAcceptances((await platformApi.dpaAcceptances().catch(() => null))?.data ?? []);
+      setIncidents((await platformApi.incidents().catch(() => null))?.data ?? []);
+      setAlerts((await platformApi.alerts().catch(() => null))?.data ?? []);
+      setAlertRules((await platformApi.alertRules().catch(() => null))?.data ?? []);
+      setFeatureFlags((await platformApi.featureFlags().catch(() => null))?.data ?? []);
     } catch (err) { setError(err instanceof ApiError ? err.message : "Could not load the platform console."); }
     finally { setLoading(false); }
   }
@@ -66,13 +92,63 @@ export function Platform({ me }: Props) {
     } catch (err) { setError(err instanceof ApiError ? err.message : "Could not update tenant."); }
   }
 
+  async function createIncident(event: FormEvent) {
+    event.preventDefault();
+    setError(null); setNotice(null);
+    try {
+      await platformApi.createIncident(incidentForm);
+      setIncidentForm({ title: "", severity: "minor", status: "investigating", impact_summary: "", components: [] });
+      setNotice("Incident published to the public status page.");
+      setIncidents((await platformApi.incidents()).data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not create the incident.");
+    }
+  }
+
+  async function addIncidentUpdate(incident: ServiceIncident) {
+    const status = window.prompt("New status: investigating, identified, monitoring, resolved or maintenance", incident.status);
+    if (!status) return;
+    const body = window.prompt("Public update message (at least 5 characters)") ?? "";
+    if (body.trim().length < 5) return;
+    setError(null);
+    try {
+      await platformApi.addIncidentUpdate(incident.id, status.trim(), body.trim());
+      setNotice("Status page updated.");
+      setIncidents((await platformApi.incidents()).data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not update the incident.");
+    }
+  }
+
+  function toggleIncidentComponent(key: string) {
+    setIncidentForm((current) => ({
+      ...current,
+      components: current.components.includes(key)
+        ? current.components.filter((item) => item !== key)
+        : [...current.components, key],
+    }));
+  }
+
+  async function impersonate(tenant: PlatformTenant) {
+    const reason = window.prompt(`Reason for impersonating ${tenant.name}? This is audited.`) ?? "";
+    if (reason.trim().length < 5) return;
+    setError(null); setNotice(null);
+    try {
+      const result = await platformApi.impersonate(tenant.id, reason.trim(), 30);
+      setImpersonationToken(result.data.session_token);
+      window.location.assign("/admin");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not start impersonation.");
+    }
+  }
+
   async function createPlan(event: FormEvent) {
     event.preventDefault(); setError(null);
     try {
-      await platformApi.createPlan({ code: planForm.code, name: planForm.name, price: planForm.price, trial_days: Number(planForm.trial_days) || 0, billing_interval: planForm.billing_interval });
+      await platformApi.createPlan({ code: planForm.code, name: planForm.name, price: planForm.price, trial_days: Number(planForm.trial_days) || 0, billing_interval: planForm.billing_interval, tax_rate: planForm.tax_rate, hsn_sac: planForm.hsn_sac });
       await setPlanLimit(planForm.code, "users", planForm.users);
       await setPlanLimit(planForm.code, "locations", planForm.locations);
-      setPlanForm({ code: "", name: "", price: "999", trial_days: "14", billing_interval: "monthly", users: "", locations: "" });
+      setPlanForm({ code: "", name: "", price: "999", trial_days: "14", billing_interval: "monthly", tax_rate: "18", hsn_sac: "998314", users: "", locations: "" });
       setPlans((await platformApi.plans()).data); setNotice("Plan created."); await load();
     } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not create plan."); }
   }
@@ -96,6 +172,8 @@ export function Platform({ me }: Props) {
       trial_days: String(plan.trial_days),
       billing_interval: plan.billing_interval,
       status: plan.status,
+      tax_rate: plan.tax_rate ?? "18",
+      hsn_sac: plan.hsn_sac ?? "998314",
       users: users?.limit_value != null ? String(users.limit_value) : "",
       locations: locations?.limit_value != null ? String(locations.limit_value) : "",
       enforcement: users?.enforcement || locations?.enforcement || "block",
@@ -110,7 +188,7 @@ export function Platform({ me }: Props) {
       await platformApi.updatePlan(editing.code, {
         name: editForm.name, description: editForm.description, price: editForm.price,
         trial_days: Number(editForm.trial_days) || 0, billing_interval: editForm.billing_interval,
-        status: editForm.status,
+        status: editForm.status, tax_rate: editForm.tax_rate, hsn_sac: editForm.hsn_sac,
       });
       for (const feature of ["users", "locations"]) {
         const raw = feature === "users" ? editForm.users : editForm.locations;
@@ -189,12 +267,20 @@ export function Platform({ me }: Props) {
         <div className="segmented">
           <button className={tab === "overview" ? "active" : ""} onClick={() => setTab("overview")}>Overview</button>
           <button className={tab === "tenants" ? "active" : ""} onClick={() => setTab("tenants")}>Tenants</button>
+          <button className={tab === "health" ? "active" : ""} onClick={() => setTab("health")}>Health</button>
+          <button className={tab === "partners" ? "active" : ""} onClick={() => setTab("partners")}>Partners</button>
           <button className={tab === "plans" ? "active" : ""} onClick={() => setTab("plans")}>Plans &amp; pricing</button>
+          <button className={tab === "incidents" ? "active" : ""} onClick={() => setTab("incidents")}>Status &amp; incidents</button>
+          <button className={tab === "alerts" ? "active" : ""} onClick={() => setTab("alerts")}>Security alerts</button>
+          <button className={tab === "flags" ? "active" : ""} onClick={() => setTab("flags")}>Feature flags</button>
         </div>
       </section>
 
       {error && <div className="alert alert-error">{error}</div>}
       {notice && <div className="alert alert-success">{notice}</div>}
+
+      {tab === "health" && <TenantHealth />}
+      {tab === "partners" && <Partners />}
 
       {tab === "overview" && (
         <>
@@ -271,7 +357,7 @@ export function Platform({ me }: Props) {
         <section className="card">
           <div className="card-head"><div><h3>All tenants</h3><p className="muted">Platform lifecycle controls. Business data is not browsable from this console.</p></div><span className="badge badge-info">{tenants.length} tenants</span></div>
           {loading ? <p className="muted">Loading tenants…</p> : (
-            <div className="table-wrap"><table><thead><tr><th>Tenant</th><th>Owner</th><th>Plan</th><th>Status</th><th className="num">Users</th><th className="num">Orders</th><th>Created</th><th>Set status</th></tr></thead>
+            <div className="table-wrap"><table><thead><tr><th>Tenant</th><th>Owner</th><th>Plan</th><th>Status</th><th className="num">Users</th><th className="num">Orders</th><th>Created</th><th>Set status</th><th>Access</th></tr></thead>
               <tbody>{tenants.map((tenant) => <tr key={tenant.id}>
                 <td><strong>{tenant.name}</strong><span className="muted small mono"> · {tenant.slug}</span></td>
                 <td>{tenant.owner_email || "—"}</td>
@@ -281,10 +367,165 @@ export function Platform({ me }: Props) {
                 <td className="num">{tenant.orders}</td>
                 <td>{formatDate(String(tenant.created_at).slice(0, 10))}</td>
                 <td><select value={tenant.status} onChange={(e) => void changeStatus(tenant, e.target.value)}>{statuses.map((s) => <option key={s} value={s}>{humanize(s)}</option>)}</select></td>
+                <td>{tenant.status === "closed" ? <span className="muted small">—</span> : <button className="link small" onClick={() => void impersonate(tenant)}>Impersonate</button>}</td>
               </tr>)}</tbody>
             </table></div>
           )}
+          <div className="subsection">
+            <div className="card-head"><div><h4>DPA acceptances</h4><p className="muted">Tenants that accepted the current data-processing agreement.</p></div><span className="badge badge-info">{dpaAcceptances.length}</span></div>
+            {dpaAcceptances.length === 0 ? <p className="muted small">No acceptances recorded.</p> : (
+              <div className="table-wrap"><table>
+                <thead><tr><th>Workspace</th><th>Version</th><th>Signatory</th><th>Accepted</th></tr></thead>
+                <tbody>{dpaAcceptances.map((row) => (
+                  <tr key={row.id}>
+                    <td>{row.tenant_name}</td><td className="mono">{row.version}</td>
+                    <td>{row.signatory_name}<div className="muted small">{row.signatory_email}</div></td>
+                    <td>{formatDate(row.accepted_at.slice(0, 10))}</td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            )}
+          </div>
+          <div className="subsection">
+            <div className="card-head"><div><h4>Impersonation audit</h4><p className="muted">Every start and end event, with the reason supplied by the administrator.</p></div><span className="badge badge-info">{impersonationEvents.length}</span></div>
+            {impersonationEvents.length === 0 ? <p className="muted small">No impersonation sessions recorded.</p> : (
+              <div className="table-wrap"><table>
+                <thead><tr><th>When</th><th>Workspace</th><th>Administrator</th><th>Action</th><th>Reason</th></tr></thead>
+                <tbody>{impersonationEvents.map((event) => (
+                  <tr key={event.id}>
+                    <td>{formatDate(event.created_at.slice(0, 10))}</td>
+                    <td>{event.tenant_name ?? "—"}</td>
+                    <td>{event.actor_email ?? "—"}</td>
+                    <td><span className={`badge ${event.action.endsWith("started") ? "badge-warning" : "badge-info"}`}>{event.action.endsWith("started") ? "Started" : "Ended"}</span></td>
+                    <td>{event.reason || "—"}</td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            )}
+          </div>
         </section>
+      )}
+
+      {tab === "flags" && (
+        <>
+          <section className="card">
+            <div className="card-head"><div><h3>Create or update a flag</h3><p className="muted">Flags evaluate tenant override → plan targeting → percentage rollout → default.</p></div></div>
+            <form className="stack" onSubmit={async (event) => {
+              event.preventDefault(); setError(null);
+              try {
+                await platformApi.saveFeatureFlag({ ...flagForm, rollout_percent: Number(flagForm.rollout_percent) || 0, plan_codes: flagForm.plan_codes.split(",").map((value) => value.trim()).filter(Boolean) });
+                setFeatureFlags((await platformApi.featureFlags()).data);
+                setFlagForm({ ...flagForm, key: "", name: "", description: "" });
+                setNotice("Feature flag saved.");
+              } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not save the flag."); }
+            }}>
+              <div className="form-grid">
+                <label>Key<input value={flagForm.key} onChange={(event) => setFlagForm({ ...flagForm, key: event.target.value })} required /></label>
+                <label>Name<input value={flagForm.name} onChange={(event) => setFlagForm({ ...flagForm, name: event.target.value })} required /></label>
+                <label>Description<input value={flagForm.description} onChange={(event) => setFlagForm({ ...flagForm, description: event.target.value })} /></label>
+                <label>Rollout %<input inputMode="numeric" value={flagForm.rollout_percent} onChange={(event) => setFlagForm({ ...flagForm, rollout_percent: event.target.value })} /></label>
+                <label>Plan codes<input value={flagForm.plan_codes} onChange={(event) => setFlagForm({ ...flagForm, plan_codes: event.target.value })} placeholder="growth, starter" /></label>
+                <label className="checkbox"><input type="checkbox" checked={flagForm.default_enabled} onChange={(event) => setFlagForm({ ...flagForm, default_enabled: event.target.checked })} /> Enabled by default</label>
+              </div>
+              <div className="form-actions"><button className="btn btn-primary" type="submit">Save flag</button></div>
+            </form>
+          </section>
+          <section className="card">
+            <div className="card-head"><div><h3>Flags</h3><p className="muted">{featureFlags.length} configured</p></div></div>
+            {featureFlags.length === 0 ? <p className="muted">No flags configured.</p> : (
+              <div className="table-wrap"><table>
+                <thead><tr><th>Flag</th><th className="num">Rollout</th><th>Plans</th><th>Default</th><th /></tr></thead>
+                <tbody>{featureFlags.map((flag) => (
+                  <tr key={flag.key}>
+                    <td><strong>{flag.name}</strong><div className="muted small mono">{flag.key}</div>{flag.description && <div className="muted small">{flag.description}</div>}</td>
+                    <td className="num">{flag.rollout_percent}%</td>
+                    <td>{flag.plan_codes.length === 0 ? "All plans" : flag.plan_codes.join(", ")}</td>
+                    <td>{flag.default_enabled ? "Yes" : "No"}</td>
+                    <td className="row-actions"><button className="link small" onClick={async () => { await platformApi.saveFeatureFlag({ ...flag, default_enabled: !flag.default_enabled }); setFeatureFlags((await platformApi.featureFlags()).data); }}>{flag.default_enabled ? "Disable default" : "Enable default"}</button><button className="link small" onClick={async () => { await platformApi.deleteFeatureFlag(flag.key); setFeatureFlags((await platformApi.featureFlags()).data); }}>Delete</button></td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            )}
+          </section>
+        </>
+      )}
+
+      {tab === "alerts" && (
+        <>
+          <section className="card">
+            <div className="card-head"><div><h3>Alert events</h3><p className="muted">Generated by the alert worker from security-relevant audit events. External SIEM webhooks are configured with ALERT_WEBHOOK_URL.</p></div><span className="badge badge-info">{alerts.filter((alert) => alert.status === "open").length} open</span></div>
+            {alerts.length === 0 ? <p className="muted">No alert events.</p> : (
+              <div className="table-wrap"><table>
+                <thead><tr><th>Alert</th><th>Rule</th><th>Severity</th><th>Status</th><th>Created</th><th /></tr></thead>
+                <tbody>{alerts.map((alert) => (
+                  <tr key={alert.id}>
+                    <td><strong>{alert.title}</strong><div className="muted small">{alert.body}</div></td>
+                    <td className="mono">{alert.rule_key}</td>
+                    <td><span className={`badge ${alert.severity === "critical" || alert.severity === "high" ? "badge-danger" : "badge-warning"}`}>{alert.severity}</span></td>
+                    <td><span className={`badge ${alert.status === "resolved" ? "badge-success" : alert.status === "acknowledged" ? "badge-info" : "badge-warning"}`}>{alert.status}</span></td>
+                    <td>{formatDate(alert.created_at.slice(0, 10))}</td>
+                    <td className="row-actions">
+                      {alert.status === "open" && <button className="link small" onClick={async () => { await platformApi.updateAlert(alert.id, "acknowledged"); setAlerts((await platformApi.alerts()).data); }}>Acknowledge</button>}
+                      {alert.status !== "resolved" && <button className="link small" onClick={async () => { await platformApi.updateAlert(alert.id, "resolved"); setAlerts((await platformApi.alerts()).data); }}>Resolve</button>}
+                    </td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            )}
+          </section>
+          <section className="card">
+            <div className="card-head"><div><h3>Alert rules</h3><p className="muted">Thresholds evaluated against the audit log every two minutes.</p></div><span className="badge badge-info">{alertRules.length}</span></div>
+            <div className="table-wrap"><table>
+              <thead><tr><th>Rule</th><th>Audit action</th><th className="num">Threshold</th><th className="num">Window</th><th>Severity</th><th>Enabled</th></tr></thead>
+              <tbody>{alertRules.map((rule) => (
+                <tr key={rule.key}><td><strong>{rule.name}</strong><div className="muted small">{rule.description}</div></td><td className="mono">{rule.event_action}</td><td className="num">{rule.threshold}</td><td className="num">{rule.window_minutes}m</td><td>{rule.severity}</td><td>{rule.enabled ? "Yes" : "No"}</td></tr>
+              ))}</tbody>
+            </table></div>
+          </section>
+        </>
+      )}
+
+      {tab === "incidents" && (
+        <>
+          <section className="card">
+            <div className="card-head"><div><h3>Publish an incident</h3><p className="muted">Incidents appear on the public <a href="/status" target="_blank" rel="noreferrer">status page</a>. Every update is audited.</p></div></div>
+            <form className="stack" onSubmit={createIncident}>
+              <div className="form-grid">
+                <label className="span-2">Title<input value={incidentForm.title} onChange={(event) => setIncidentForm({ ...incidentForm, title: event.target.value })} required minLength={3} maxLength={200} /></label>
+                <label>Severity<select value={incidentForm.severity} onChange={(event) => {
+                  const severity = event.target.value;
+                  setIncidentForm({ ...incidentForm, severity, status: severity === "maintenance" ? "maintenance" : incidentForm.status });
+                }}><option value="minor">Minor</option><option value="major">Major</option><option value="critical">Critical</option><option value="maintenance">Maintenance</option></select></label>
+                <label>Status<select value={incidentForm.status} onChange={(event) => setIncidentForm({ ...incidentForm, status: event.target.value })}><option value="investigating">Investigating</option><option value="identified">Identified</option><option value="monitoring">Monitoring</option><option value="maintenance">Maintenance</option><option value="resolved">Resolved</option></select></label>
+                <label className="span-2">Impact summary<textarea rows={3} value={incidentForm.impact_summary} onChange={(event) => setIncidentForm({ ...incidentForm, impact_summary: event.target.value })} required minLength={10} /></label>
+                <div className="span-2">
+                  <span className="muted small">Affected components</span>
+                  <div className="chip-row">{incidentComponents.map((component) => (
+                    <button type="button" key={component.key} className={`chip${incidentForm.components.includes(component.key) ? " active" : ""}`} onClick={() => toggleIncidentComponent(component.key)}>{component.label}</button>
+                  ))}</div>
+                </div>
+              </div>
+              <div className="form-actions"><button className="btn btn-primary" type="submit">Publish incident</button></div>
+            </form>
+          </section>
+          <section className="card">
+            <div className="card-head"><div><h3>Incident history</h3><p className="muted">{incidents.filter((incident) => incident.status !== "resolved").length} active · {incidents.length} total</p></div></div>
+            {incidents.length === 0 ? <p className="muted">No incidents recorded.</p> : (
+              <div className="table-wrap"><table>
+                <thead><tr><th>Incident</th><th>Severity</th><th>Status</th><th>Started</th><th /></tr></thead>
+                <tbody>{incidents.map((incident) => (
+                  <tr key={incident.id}>
+                    <td><strong>{incident.title}</strong><div className="muted small">{incident.components.join(", ") || "No components"}</div></td>
+                    <td>{humanize(incident.severity)}</td>
+                    <td><span className={`badge ${incident.status === "resolved" ? "badge-success" : "badge-warning"}`}>{humanize(incident.status)}</span></td>
+                    <td>{formatDate(incident.started_at.slice(0, 10))}</td>
+                    <td>{incident.status !== "resolved" && <button className="link small" onClick={() => void addIncidentUpdate(incident)}>Post update</button>}</td>
+                  </tr>
+                ))}</tbody>
+              </table></div>
+            )}
+          </section>
+        </>
       )}
 
       {tab === "plans" && (
@@ -370,6 +611,8 @@ export function Platform({ me }: Props) {
                   <div className="form-grid">
                     <label>Price<input inputMode="decimal" value={editForm.price} onChange={(e) => setEditForm({ ...editForm, price: e.target.value })} required /></label>
                     <label>Billing interval<select value={editForm.billing_interval} onChange={(e) => setEditForm({ ...editForm, billing_interval: e.target.value })}><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label>
+                    <label>GST rate %<input inputMode="decimal" value={editForm.tax_rate} onChange={(e) => setEditForm({ ...editForm, tax_rate: e.target.value })} /></label>
+                    <label>HSN/SAC<input value={editForm.hsn_sac} onChange={(e) => setEditForm({ ...editForm, hsn_sac: e.target.value })} /></label>
                     <label>Trial days<input type="number" min={0} max={90} value={editForm.trial_days} onChange={(e) => setEditForm({ ...editForm, trial_days: e.target.value })} /></label>
                     <label>Status<select value={editForm.status} onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
                     <label>Users limit<input inputMode="numeric" value={editForm.users} onChange={(e) => setEditForm({ ...editForm, users: e.target.value })} placeholder="Unlimited" /></label>
@@ -393,6 +636,8 @@ export function Platform({ me }: Props) {
               <label>Name<input value={planForm.name} onChange={(e) => setPlanForm({ ...planForm, name: e.target.value })} required /></label>
               <label>Price<input inputMode="decimal" value={planForm.price} onChange={(e) => setPlanForm({ ...planForm, price: e.target.value })} /></label>
               <label>Interval<select value={planForm.billing_interval} onChange={(e) => setPlanForm({ ...planForm, billing_interval: e.target.value })}><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label>
+              <label>GST rate %<input inputMode="decimal" value={planForm.tax_rate} onChange={(e) => setPlanForm({ ...planForm, tax_rate: e.target.value })} /></label>
+              <label>HSN/SAC<input value={planForm.hsn_sac} onChange={(e) => setPlanForm({ ...planForm, hsn_sac: e.target.value })} /></label>
               <label>Trial days<input inputMode="numeric" value={planForm.trial_days} onChange={(e) => setPlanForm({ ...planForm, trial_days: e.target.value })} /></label>
               <label>Users<input inputMode="numeric" value={planForm.users} onChange={(e) => setPlanForm({ ...planForm, users: e.target.value })} placeholder="∞" /></label>
               <label>Locations<input inputMode="numeric" value={planForm.locations} onChange={(e) => setPlanForm({ ...planForm, locations: e.target.value })} placeholder="∞" /></label>

@@ -1,9 +1,13 @@
 import { FormEvent, useEffect, useState } from "react";
 import { ApiError, Customer, CustomerReturn, Defect, Inspection, Me, ReworkOrder, api, qualityApi } from "./api";
-import { addDaysISO, formatDate, humanize, statusTone, todayISO } from "./format";
+import { addDaysISO, formatDate, formatMoney, humanize, statusTone, todayISO } from "./format";
+import { Complaints } from "./Complaints";
+import { InspectionMeasurements } from "./InspectionMeasurements";
+import { InspectionEvidence } from "./InspectionEvidence";
+import { ReworkAnalytics, qualityApi as qcApi, ReworkReasonCode } from "./api";
 
 type Props = { me: Me };
-type Tab = "inspections" | "defects" | "rework" | "returns";
+type Tab = "inspections" | "defects" | "rework" | "returns" | "complaints";
 
 export function Quality({ me }: Props) {
   const [tab, setTab] = useState<Tab>("inspections");
@@ -18,9 +22,13 @@ export function Quality({ me }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
 
-  const [inspectionForm, setInspectionForm] = useState({ inspection_date: todayISO(), inspected_quantity: "", passed_quantity: "", failed_quantity: "0", result: "pass", inspector: "", notes: "" });
+  const [inspectionForm, setInspectionForm] = useState({ inspection_date: todayISO(), inspected_quantity: "", passed_quantity: "", failed_quantity: "0", result: "pass", inspector: "", notes: "", lot_size: "" });
+  const [measurementInspection, setMeasurementInspection] = useState<Inspection | null>(null);
+  const [evidenceInspection, setEvidenceInspection] = useState<Inspection | null>(null);
   const [defectForm, setDefectForm] = useState({ inspection_id: "", code: "", description: "", severity: "minor", quantity: "", disposition: "rework" });
-  const [reworkForm, setReworkForm] = useState({ defect_id: "", quantity: "", due_date: addDaysISO(3), notes: "" });
+  const [reworkForm, setReworkForm] = useState({ defect_id: "", quantity: "", due_date: addDaysISO(3), notes: "", reason_code: "", cost_per_unit: "" });
+  const [reasonCodes, setReasonCodes] = useState<ReworkReasonCode[]>([]);
+  const [reworkAnalytics, setReworkAnalytics] = useState<ReworkAnalytics | null>(null);
   const [returnForm, setReturnForm] = useState({ customer_id: "", return_date: todayISO(), reason: "", description: "", quantity: "1", disposition: "restock" });
 
   const canView = me.permissions.includes("quality.view");
@@ -44,6 +52,8 @@ export function Quality({ me }: Props) {
       setDefects(defectRes?.data ?? []);
       setRework(reworkRes?.data ?? []);
       setReturns(returnRes?.data ?? []);
+      qcApi.reworkReasonCodes().then((result) => setReasonCodes(result.data)).catch(() => undefined);
+      qcApi.reworkAnalytics(addDaysISO(-90), todayISO()).then((result) => setReworkAnalytics(result.data)).catch(() => undefined);
       setCustomers(customerRes.data);
       if (!defectForm.inspection_id && insRes?.data?.length) setDefectForm((p) => ({ ...p, inspection_id: insRes.data[0].id }));
       if (!reworkForm.defect_id && defectRes?.data?.length) setReworkForm((p) => ({ ...p, defect_id: defectRes.data[0].id }));
@@ -104,6 +114,7 @@ export function Quality({ me }: Props) {
           <button className={tab === "defects" ? "active" : ""} onClick={() => setTab("defects")}>Defects</button>
           <button className={tab === "rework" ? "active" : ""} onClick={() => setTab("rework")}>Rework</button>
           <button className={tab === "returns" ? "active" : ""} onClick={() => setTab("returns")}>Returns</button>
+          <button className={tab === "complaints" ? "active" : ""} onClick={() => setTab("complaints")}>Complaints & analytics</button>
         </div>
         {canCreate && tab !== "returns" && <button className="btn btn-primary" onClick={() => setShowForm((v) => !v)}>{showForm ? "Close" : `New ${tab === "rework" ? "rework order" : tab === "defects" ? "defect" : "inspection"}`}</button>}
         {canDispatch && tab === "returns" && <button className="btn btn-primary" onClick={() => setShowForm((v) => !v)}>{showForm ? "Close" : "New return"}</button>}
@@ -120,6 +131,7 @@ export function Quality({ me }: Props) {
               <label>Date<input type="date" value={inspectionForm.inspection_date} onChange={(e) => setInspectionForm({ ...inspectionForm, inspection_date: e.target.value })} required /></label>
               <label>Inspector<input value={inspectionForm.inspector} onChange={(e) => setInspectionForm({ ...inspectionForm, inspector: e.target.value })} /></label>
               <label>Inspected quantity<input value={inspectionForm.inspected_quantity} onChange={(e) => setInspectionForm({ ...inspectionForm, inspected_quantity: e.target.value })} required /></label>
+              <label>Lot size (AQL)<input value={inspectionForm.lot_size} onChange={(e) => setInspectionForm({ ...inspectionForm, lot_size: e.target.value })} placeholder="Auto-selects ISO 2859-1 AQL 2.5" /></label>
               <label>Passed<input value={inspectionForm.passed_quantity} onChange={(e) => setInspectionForm({ ...inspectionForm, passed_quantity: e.target.value })} /></label>
               <label>Failed<input value={inspectionForm.failed_quantity} onChange={(e) => setInspectionForm({ ...inspectionForm, failed_quantity: e.target.value })} /></label>
               <label>Result<select value={inspectionForm.result} onChange={(e) => setInspectionForm({ ...inspectionForm, result: e.target.value })}><option value="pass">Pass</option><option value="fail">Fail</option><option value="hold">Hold</option></select></label>
@@ -155,6 +167,8 @@ export function Quality({ me }: Props) {
               <label>Defect<select value={reworkForm.defect_id} onChange={(e) => setReworkForm({ ...reworkForm, defect_id: e.target.value })}><option value="">None</option>{defects.map((d) => <option key={d.id} value={d.id}>{d.code} · {d.description}</option>)}</select></label>
               <label>Quantity<input value={reworkForm.quantity} onChange={(e) => setReworkForm({ ...reworkForm, quantity: e.target.value })} required /></label>
               <label>Due date<input type="date" value={reworkForm.due_date} onChange={(e) => setReworkForm({ ...reworkForm, due_date: e.target.value })} /></label>
+              <label>Reason<select value={reworkForm.reason_code} onChange={(e) => setReworkForm({ ...reworkForm, reason_code: e.target.value })}><option value="">Select reason</option>{reasonCodes.map((code) => <option key={code.code} value={code.code}>{code.name}</option>)}</select></label>
+              <label>Cost per unit<input inputMode="decimal" value={reworkForm.cost_per_unit} onChange={(e) => setReworkForm({ ...reworkForm, cost_per_unit: e.target.value })} /></label>
               <label className="span-2">Notes<input value={reworkForm.notes} onChange={(e) => setReworkForm({ ...reworkForm, notes: e.target.value })} /></label>
             </div>
             <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={saving}>Create rework order</button></div>
@@ -183,8 +197,8 @@ export function Quality({ me }: Props) {
         <section className="card">
           <div className="card-head"><div><h3>Inspections</h3><p className="muted">{inspections.length} inspection{inspections.length === 1 ? "" : "s"}</p></div></div>
           {loading ? <p className="muted">Loading inspections…</p> : inspections.length === 0 ? <div className="empty-state"><strong>No inspections yet</strong><p>Record pass/fail quantities at QC checkpoints.</p></div> : (
-            <div className="table-wrap"><table><thead><tr><th>Inspection</th><th>Date</th><th>Inspector</th><th className="num">Inspected</th><th className="num">Passed</th><th className="num">Failed</th><th>Result</th></tr></thead>
-              <tbody>{inspections.map((i) => <tr key={i.id}><td className="mono">{i.inspection_number}</td><td>{formatDate(i.inspection_date)}</td><td>{i.inspector ?? "—"}</td><td className="num">{Number(i.inspected_quantity)}</td><td className="num">{Number(i.passed_quantity)}</td><td className="num">{Number(i.failed_quantity)}</td><td><span className={`badge ${statusTone(i.result)}`}>{i.result}</span></td></tr>)}</tbody>
+            <div className="table-wrap"><table><thead><tr><th>Inspection</th><th>Date</th><th>Inspector</th><th className="num">Inspected</th><th className="num">Passed</th><th className="num">Failed</th><th>Result</th><th>AQL</th><th /></tr></thead>
+              <tbody>{inspections.map((i) => <tr key={i.id}><td className="mono">{i.inspection_number}</td><td>{formatDate(i.inspection_date)}</td><td>{i.inspector ?? "—"}</td><td className="num">{Number(i.inspected_quantity)}</td><td className="num">{Number(i.passed_quantity)}</td><td className="num">{Number(i.failed_quantity)}</td><td><span className={`badge ${statusTone(i.result)}`}>{i.result}</span></td><td>{i.sample_size ? `${i.sample_size} samples · Ac ${i.accept_number} / Re ${i.reject_number}` : "—"}</td><td>{canCreate && <button className="link small" onClick={() => setMeasurementInspection(i)}>Measurements</button>}<button className="link small" onClick={() => setEvidenceInspection(i)}>Evidence</button></td></tr>)}</tbody>
             </table></div>
           )}
         </section>
@@ -198,6 +212,22 @@ export function Quality({ me }: Props) {
               <tbody>{defects.map((d) => <tr key={d.id}><td className="mono">{d.code}</td><td>{d.description}</td><td><span className={`badge ${statusTone(d.severity)}`}>{d.severity}</span></td><td className="num">{Number(d.quantity)}</td><td>{humanize(d.disposition)}</td><td>{formatDate(d.created_at.slice(0, 10))}</td></tr>)}</tbody>
             </table></div>
           )}
+        </section>
+      )}
+
+      {tab === "rework" && reworkAnalytics && (
+        <section className="card">
+          <div className="card-head"><div><h3>Rework cost · last 90 days</h3><p className="muted">Cost = rework quantity × cost per unit. Root causes use reason codes and defect codes.</p></div></div>
+          <div className="kpi-grid">
+            <div className="kpi"><span className="kpi-label">Rework orders</span><strong className="kpi-value">{reworkAnalytics.orders}</strong></div>
+            <div className="kpi"><span className="kpi-label">Quantity</span><strong className="kpi-value">{reworkAnalytics.quantity}</strong></div>
+            <div className="kpi"><span className="kpi-label">Total cost</span><strong className="kpi-value">{formatMoney(reworkAnalytics.total_cost)}</strong></div>
+            <div className="kpi"><span className="kpi-label">Cost / unit</span><strong className="kpi-value">{formatMoney(reworkAnalytics.cost_per_unit)}</strong></div>
+          </div>
+          <div className="two-col">
+            <div><h4>By reason</h4><ul className="compact-list">{reworkAnalytics.by_reason.map((row) => <li key={row.reason_code}><span>{row.name}</span><strong>{formatMoney(row.cost)}</strong></li>)}</ul></div>
+            <div><h4>By defect code</h4><ul className="compact-list">{reworkAnalytics.by_defect.map((row) => <li key={row.defect_code}><span>{row.defect_code} · {row.description}</span><strong>{formatMoney(row.cost)}</strong></li>)}</ul></div>
+          </div>
         </section>
       )}
 
@@ -216,6 +246,20 @@ export function Quality({ me }: Props) {
           )}
         </section>
       )}
+
+      {evidenceInspection && (
+        <InspectionEvidence me={me} inspectionID={evidenceInspection.id}
+          inspectionNumber={evidenceInspection.inspection_number}
+          onClose={() => setEvidenceInspection(null)} />
+      )}
+
+      {measurementInspection && (
+        <InspectionMeasurements me={me} inspectionID={measurementInspection.id}
+          inspectionNumber={measurementInspection.inspection_number}
+          onClose={() => setMeasurementInspection(null)} />
+      )}
+
+      {tab === "complaints" && <Complaints me={me} />}
 
       {tab === "returns" && (
         <section className="card">

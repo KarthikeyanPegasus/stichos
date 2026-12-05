@@ -12,7 +12,9 @@ import (
 
 	"github.com/joho/godotenv"
 
+	"github.com/sewio/sewio/internal/alerts"
 	"github.com/sewio/sewio/internal/auth"
+	"github.com/sewio/sewio/internal/billing"
 	"github.com/sewio/sewio/internal/cache"
 	"github.com/sewio/sewio/internal/config"
 	"github.com/sewio/sewio/internal/database"
@@ -23,6 +25,7 @@ import (
 	"github.com/sewio/sewio/internal/ratelimit"
 	"github.com/sewio/sewio/internal/scheduler"
 	"github.com/sewio/sewio/internal/secrets"
+	"github.com/sewio/sewio/internal/webhooks"
 )
 
 func main() {
@@ -101,8 +104,24 @@ func main() {
 	}
 	go notifications.NewWorker(pool, channels...).Run(ctx)
 	go notify.NewDeliveryWorker(pool, senders, sealer).Run(ctx)
-	go scheduler.NewWorker(pool).Run(ctx)
-	go scheduler.NewLifecycleWorker(pool).Run(ctx)
+	if senders["email"] == nil {
+		slog.Warn("buyer email delivery is queued but SMTP is not configured")
+	}
+	go notify.NewBuyerEmailWorker(pool, senders["email"], cfg.StorefrontURL).Run(ctx)
+	go scheduler.NewWorker(pool, scheduler.WithBaseURL(cfg.FrontendURL)).Run(ctx)
+	go scheduler.NewDunningWorker(pool).Run(ctx)
+	go scheduler.NewExpiryWorker(pool).Run(ctx)
+	go scheduler.NewProductionRiskWorker(pool).Run(ctx)
+	go scheduler.NewTenantHealthWorker(pool).Run(ctx)
+	go scheduler.NewUsageMeterWorker(pool).Run(ctx)
+	go scheduler.NewMachineTelemetryWorker(pool).Run(ctx)
+	go scheduler.NewPartnerCommissionWorker(pool).Run(ctx)
+	go scheduler.NewLifecycleWorker(pool,
+		scheduler.WithCharger(billing.New(pool, sealer, cfg.FrontendURL)),
+		scheduler.WithSupplierState(cfg.PlatformGSTStateCode)).Run(ctx)
+	go scheduler.NewRetentionWorker(pool).Run(ctx)
+	go alerts.NewWorker(pool, cfg.AlertWebhookURL, cfg.AlertWebhookSecret).Run(ctx)
+	go webhooks.NewWorker(pool, sealer).Run(ctx)
 
 	var limiter ratelimit.Limiter = ratelimit.NewMemory(20, 5*time.Minute)
 	var redisLimiter *ratelimit.Redis

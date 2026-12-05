@@ -1,15 +1,30 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from "react";
-import { adminApi, api, ApiError, authApi, BusinessProfile, configApi, filesApi, ImportJobDetail, Invitation, Location, Me, NumberingConfig, PermissionInfo, Plan, ScheduledExport, Subscription, TenantMember, TenantRole, TenantShift, scheduledExportApi } from "./api";
+import { adminApi, api, ApiError, authApi, BusinessProfile, configApi, filesApi, ImportJobDetail, ImportPreview, Invitation, Location, Me, NumberingConfig, PermissionInfo, Plan, ScheduledExport, Subscription, SubscriptionInvoice, TenantMember, TenantRole, TenantShift, scheduledExportApi } from "./api";
 import { formatDate, formatMoney, humanize, statusTone } from "./format";
 import { BusinessProfileForm } from "./BusinessProfileForm";
 import { WorkforceSettings } from "./WorkforceSettings";
 import { IntegrationsSettings } from "./IntegrationsSettings";
 import { MCPSettings } from "./MCPSettings";
 import { StorefrontSettings } from "./StorefrontSettings";
+import { AdoptionChecklist } from "./AdoptionChecklist";
+import { ComplianceSettings } from "./ComplianceSettings";
+import { OpeningBalances } from "./OpeningBalances";
+import { InvoiceTemplateSettings } from "./InvoiceTemplateSettings";
+import { VerticalTemplateSettings } from "./VerticalTemplateSettings";
+import { InboundChannelSettings } from "./InboundChannelSettings";
+import { HardwareSettings } from "./HardwareSettings";
+import { OrderApprovalSettings } from "./OrderApprovalSettings";
+import { DiscountSchemeSettings } from "./DiscountSchemeSettings";
+import { UsageMetering } from "./UsageMetering";
+import { TenantDomainSettings } from "./TenantDomainSettings";
+import { UnitConversionsSettings } from "./UnitConversionsSettings";
+import { LanguageSettings } from "./LanguageSettings";
+import { TaxRegimeSettings } from "./TaxRegimeSettings";
 
-type Props = { me: Me };
+type SettingsPage = "customers" | "inventory" | "orders" | "production";
+type Props = { me: Me; onNavigate?: (page: SettingsPage) => void };
 
-type SettingsSection = "general" | "team" | "workforce" | "operations" | "integrations" | "storefront" | "mcp" | "billing" | "data" | "security";
+type SettingsSection = "general" | "team" | "workforce" | "operations" | "integrations" | "storefront" | "mcp" | "billing" | "data" | "security" | "compliance";
 
 const settingsSections: { key: SettingsSection; label: string; hint: string }[] = [
   { key: "general", label: "General", hint: "Profile, locations and workspace" },
@@ -22,9 +37,10 @@ const settingsSections: { key: SettingsSection; label: string; hint: string }[] 
   { key: "billing", label: "Plan", hint: "Subscription and usage" },
   { key: "data", label: "Data", hint: "Import, export and schedules" },
   { key: "security", label: "Security", hint: "Multi-factor authentication" },
+  { key: "compliance", label: "Compliance", hint: "DPA, subprocessors and privacy requests" },
 ];
 
-export function Settings({ me }: Props) {
+export function Settings({ me, onNavigate }: Props) {
   const [section, setSection] = useState<SettingsSection>(
     () => (localStorage.getItem("sewio.settings.section") as SettingsSection) || "general"
   );
@@ -38,6 +54,7 @@ export function Settings({ me }: Props) {
   const [savingLocation, setSavingLocation] = useState(false);
   const [locationSaved, setLocationSaved] = useState(false);
   const [subscription, setSubscription] = useState<Subscription | null>(null);
+  const [subscriptionInvoices, setSubscriptionInvoices] = useState<SubscriptionInvoice[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
   const [inviteEmail, setInviteEmail] = useState("");
@@ -53,11 +70,16 @@ export function Settings({ me }: Props) {
   const [numberingForm, setNumberingForm] = useState({ document_type: "invoice", prefix: "INV-", suffix: "", padding: "5", reset_policy: "never" });
   const [shifts, setShifts] = useState<TenantShift[]>([]);
   const [shiftForm, setShiftForm] = useState({ name: "", start_time: "09:00", end_time: "18:00" });
-  const [subscriptionSaving, setSubscriptionSaving] = useState(false);
+  const [checkoutPlan, setCheckoutPlan] = useState("");
+  const [couponCode, setCouponCode] = useState("");
+  const [checkoutSaving, setCheckoutSaving] = useState(false);
   const [importJob, setImportJob] = useState<ImportJobDetail | null>(null);
+  const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importMapping, setImportMapping] = useState<Record<string, string>>({});
   const [importType, setImportType] = useState("customers");
   const [scheduledExports, setScheduledExports] = useState<ScheduledExport[]>([]);
-  const [scheduleForm, setScheduleForm] = useState({ dataset: "customers", format: "csv", frequency: "weekly" });
+  const [scheduleForm, setScheduleForm] = useState({ dataset: "customers", format: "csv", frequency: "weekly", email: "" });
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState("");
   const [exportFormat, setExportFormat] = useState("csv");
@@ -81,10 +103,11 @@ export function Settings({ me }: Props) {
 
   async function load() {
     try {
-      const [business, locs, subRes, planRes, inviteRes, scheduleRes, memberRes, roleRes, permissionRes, prefRes, numberingRes, shiftRes] = await Promise.all([
+      const [business, locs, subRes, planRes, invoiceRes, inviteRes, scheduleRes, memberRes, roleRes, permissionRes, prefRes, numberingRes, shiftRes] = await Promise.all([
         api.businessProfile(), api.locations(),
         adminApi.subscription().catch(() => null),
         adminApi.plans().catch(() => null),
+        adminApi.subscriptionInvoices().catch(() => null),
         adminApi.invitations().catch(() => null),
         scheduledExportApi.list().catch(() => null),
         adminApi.members().catch(() => null),
@@ -98,6 +121,8 @@ export function Settings({ me }: Props) {
       setLocations(locs.data);
       setSubscription(subRes?.data ?? null);
       setPlans(planRes?.data ?? []);
+      setSubscriptionInvoices(invoiceRes?.data ?? []);
+      setCheckoutPlan((current) => current || planRes?.data?.[0]?.id || "");
       setInvitations(inviteRes?.data ?? []);
       setScheduledExports(scheduleRes?.data ?? []);
       setMembers(memberRes?.data ?? []);
@@ -141,14 +166,79 @@ export function Settings({ me }: Props) {
     }
   }
 
-  async function changePlan(event: FormEvent) {
+  async function checkoutSubscription(event: FormEvent) {
     event.preventDefault();
-    const code = subscription?.plan.code;
-    if (!code) return;
-    setSubscriptionSaving(true); setError(null);
-    try { const result = await adminApi.changePlan(code); setSubscription(result.data); setNotice("Subscription updated."); }
-    catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not update plan."); }
-    finally { setSubscriptionSaving(false); }
+    if (!checkoutPlan) return;
+    setCheckoutSaving(true); setError(null); setNotice(null);
+    try {
+      const result = await adminApi.checkoutSubscription(checkoutPlan, couponCode.trim());
+      if (result.data.activated) {
+        const fresh = await adminApi.subscription();
+        setSubscription(fresh.data);
+        setNotice("Plan activated.");
+      } else if (result.data.checkout_url) {
+        window.open(result.data.checkout_url, "_blank", "noopener,noreferrer");
+        setNotice(`Checkout opened for ${formatMoney(result.data.total_amount, result.data.currency)} (incl. ${formatMoney(result.data.tax_amount, result.data.currency)} GST). Your plan activates after payment.`);
+      }
+      setCouponCode("");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not start checkout.");
+    } finally { setCheckoutSaving(false); }
+  }
+
+  async function cancelSubscription() {
+    if (!window.confirm("Schedule cancellation at the end of the current billing period?")) return;
+    setError(null);
+    try {
+      await adminApi.cancelSubscription();
+      const fresh = await adminApi.subscription();
+      setSubscription(fresh.data);
+      setNotice("Cancellation scheduled at period end.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not schedule cancellation.");
+    }
+  }
+
+  async function resumeSubscription() {
+    setError(null);
+    try {
+      await adminApi.resumeSubscription();
+      const fresh = await adminApi.subscription();
+      setSubscription(fresh.data);
+      setNotice("Subscription renewal resumed.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Could not resume the subscription.");
+    }
+  }
+
+  async function emailSubscriptionInvoice(invoice: SubscriptionInvoice) {
+    const email = window.prompt(`Email ${invoice.invoice_number} to:`, invoice.emailed_to ?? "");
+    if (email === null) return;
+    setError(null);
+    try {
+      const result = await adminApi.emailSubscriptionInvoice(invoice.id, email.trim());
+      setNotice(`Invoice queued to ${result.data.to}.`);
+      const fresh = await adminApi.subscriptionInvoices();
+      setSubscriptionInvoices(fresh.data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not queue the invoice email.");
+    }
+  }
+
+  async function retrySubscriptionInvoice(invoiceID: string) {
+    setError(null); setNotice(null);
+    try {
+      const result = await adminApi.retrySubscriptionInvoice(invoiceID);
+      if (result.data.status === "requires_action" && result.data.checkout_url) {
+        window.location.assign(result.data.checkout_url);
+        return;
+      }
+      setNotice(result.data.failure_reason ?? `Automatic charge status: ${humanize(result.data.status)}.`);
+      const fresh = await adminApi.subscriptionInvoices();
+      setSubscriptionInvoices(fresh.data);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not retry the charge.");
+    }
   }
 
   async function invite(event: FormEvent) {
@@ -187,7 +277,7 @@ export function Settings({ me }: Props) {
   async function createScheduledExport(event: FormEvent) {
     event.preventDefault(); setError(null);
     try {
-      await scheduledExportApi.create(scheduleForm.dataset, scheduleForm.format, scheduleForm.frequency);
+      await scheduledExportApi.create(scheduleForm.dataset, scheduleForm.format, scheduleForm.frequency, scheduleForm.email);
       const list = await scheduledExportApi.list(); setScheduledExports(list.data); setNotice("Scheduled export created.");
     } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not schedule export."); }
   }
@@ -288,10 +378,33 @@ export function Settings({ me }: Props) {
   async function uploadImport(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     if (!file) return;
-    setImporting(true); setError(null);
-    try { setImportJob((await filesApi.uploadImport(importType, file)).data); setNotice("File validated. Review errors and confirm the import."); }
-    catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not validate the CSV."); }
+    setImporting(true); setError(null); setImportJob(null); setImportPreview(null);
+    try {
+      const preview = (await filesApi.previewImport(importType, file)).data;
+      setImportFile(file); setImportPreview(preview); setImportMapping(preview.suggested_mapping);
+      setNotice(`Detected ${preview.headers.length} column(s). Review the mapping, then validate ${preview.total_rows} row(s).`);
+    }
+    catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not read the import file."); }
     finally { setImporting(false); event.target.value = ""; }
+  }
+
+  async function validateImport() {
+    if (!importFile) return;
+    setImporting(true); setError(null);
+    try {
+      setImportJob((await filesApi.uploadImport(importType, importFile, importMapping)).data);
+      setNotice("File validated with the selected mapping. Review errors and confirm the import.");
+    }
+    catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not validate the CSV."); }
+    finally { setImporting(false); }
+  }
+
+  async function rollbackImport() {
+    if (!importJob || !window.confirm(`Roll back ${importJob.job.imported_rows} imported record(s)? This removes the records created by this import.`)) return;
+    setImporting(true); setError(null);
+    try { setImportJob((await filesApi.rollbackImport(importJob.job.id)).data); setNotice("Import rolled back."); await load(); }
+    catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not roll back the import."); }
+    finally { setImporting(false); }
   }
 
   async function confirmImport() {
@@ -333,6 +446,9 @@ export function Settings({ me }: Props) {
       </div>
 
       {section === "general" && <>
+      <AdoptionChecklist me={me} onOpenSection={setSection} onNavigate={onNavigate} />
+      <LanguageSettings me={me} />
+      <TaxRegimeSettings me={me} />
       <section className="card">
         <div className="card-head">
           <div>
@@ -431,7 +547,7 @@ export function Settings({ me }: Props) {
       </section>
       </>}
 
-      {section === "billing" && (
+      {section === "billing" && (<>
       <section className="card">
         <div className="card-head"><div><h3>Subscription</h3><p className="muted">Plan, trial and usage limits.</p></div></div>
         {!subscription ? <p className="muted">Subscription information is not available.</p> : (
@@ -442,17 +558,86 @@ export function Settings({ me }: Props) {
             <dt>Users</dt><dd>{subscription.usage.users}{limitLabel(subscription.entitlements.find((e) => e.feature_key === "users")?.limit_value)}</dd>
             <dt>Locations</dt><dd>{subscription.usage.locations}{limitLabel(subscription.entitlements.find((e) => e.feature_key === "locations")?.limit_value)}</dd>
             <dt>Trial ends</dt><dd>{subscription.trial_end ? formatDate(subscription.trial_end.slice(0, 10)) : "—"}</dd>
+            <dt>Renewal</dt><dd>{subscription.cancel_at_period_end ? "Cancels at period end" : subscription.period_end ? formatDate(subscription.period_end.slice(0, 10)) : "—"}</dd>
+          </div>
+        )}
+        {subscription && ["past_due", "expired", "suspended"].includes(subscription.status) && (
+          <div className="alert alert-warning" role="status">
+            {subscription.status === "past_due"
+              ? "Your subscription is past due. Pay the renewal invoice to avoid suspension."
+              : "This workspace subscription is not active. Choose a plan and complete checkout."}
+          </div>
+        )}
+        {canManage && subscription && (
+          <div className="form-actions">
+            {subscription.cancel_at_period_end
+              ? <button type="button" className="btn btn-ghost btn-sm" onClick={() => void resumeSubscription()}>Resume renewal</button>
+              : <button type="button" className="btn btn-ghost btn-sm" onClick={() => void cancelSubscription()}>Cancel at period end</button>}
           </div>
         )}
         {canManage && plans.length > 0 && (
-          <form className="inline-form" onSubmit={changePlan}>
-            <label>Change plan<select value={subscription?.plan.code ?? ""} onChange={(e) => setSubscription((prev) => prev ? { ...prev, plan: { ...prev.plan, code: e.target.value } } : prev)}>
-              {plans.map((plan) => <option key={plan.code} value={plan.code}>{plan.name} · {formatMoney(plan.price)}</option>)}
-            </select></label>
-            <button className="btn btn-primary" type="submit" disabled={subscriptionSaving}>Update plan</button>
+          <form className="plan-checkout" onSubmit={checkoutSubscription}>
+            <div className="plan-checkout-grid">
+              {plans.map((plan) => (
+                <button
+                  type="button"
+                  key={plan.id}
+                  className={`plan-choice${checkoutPlan === plan.id ? " selected" : ""}`}
+                  onClick={() => setCheckoutPlan(plan.id)}
+                >
+                  <span>{plan.name}</span>
+                  <strong>{formatMoney(plan.price, plan.currency ?? "INR")}</strong>
+                  <small>{plan.billing_interval}</small>
+                </button>
+              ))}
+            </div>
+            <div className="inline-form">
+              <label>Coupon code<input value={couponCode} onChange={(e) => setCouponCode(e.target.value.toUpperCase())} placeholder="Optional" /></label>
+              <button className="btn btn-primary" type="submit" disabled={checkoutSaving || !checkoutPlan}>
+                {checkoutSaving ? "Starting…" : "Continue to checkout"}
+              </button>
+            </div>
+            <p className="muted small">Payment is handled by the connected payment provider. Plans activate after a successful payment; zero-value checkouts activate immediately.</p>
           </form>
         )}
+
+        <div className="subsection">
+          <div className="card-head"><div><h4>Subscription invoices</h4><p className="muted">Sewio subscription charges for this workspace.</p></div><span className="muted small">{subscriptionInvoices.length}</span></div>
+          {subscriptionInvoices.length === 0 ? (
+            <p className="muted small">No subscription invoices yet.</p>
+          ) : (
+            <div className="table-wrap"><table>
+              <thead><tr><th>Invoice</th><th>Date</th><th>Description</th><th className="num">Total</th><th>Status</th><th>Automatic charge</th><th>Document</th></tr></thead>
+              <tbody>{subscriptionInvoices.map((invoice) => (
+                <tr key={invoice.id}>
+                  <td className="mono">{invoice.invoice_number}</td>
+                  <td>{formatDate(invoice.invoice_date)}</td>
+                  <td>{invoice.description}</td>
+                  <td className="num">{formatMoney(invoice.total, invoice.currency)}</td>
+                  <td><span className={`badge ${statusTone(invoice.status)}`}>{invoice.status}</span></td>
+                  <td>
+                    {invoice.status === "issued" ? (
+                      <div className="row-actions">
+                        <button className="link small" onClick={() => void retrySubscriptionInvoice(invoice.id)}>Retry now</button>
+                        <span className="muted small">
+                          {invoice.retry_count > 0 ? `${invoice.retry_count} attempt${invoice.retry_count === 1 ? "" : "s"}` : "Not attempted"}
+                          {invoice.next_retry_at ? ` · next ${formatDate(invoice.next_retry_at.slice(0, 10))}` : ""}
+                        </span>
+                      </div>
+                    ) : invoice.paid_at ? <span className="muted small">Paid {formatDate(invoice.paid_at.slice(0, 10))}</span> : "—"}
+                  </td>
+                  <td><div className="row-actions">
+                    <a className="link small" href={adminApi.subscriptionInvoicePDFURL(invoice.id)} target="_blank" rel="noreferrer">PDF</a>
+                    {canManage && <button className="link small" onClick={() => void emailSubscriptionInvoice(invoice)}>Email</button>}
+                  </div></td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+          )}
+        </div>
       </section>
+      <UsageMetering me={me} />
+      </>
       )}
 
       {section === "operations" && (
@@ -465,10 +650,23 @@ export function Settings({ me }: Props) {
               <label className="span-2">Invoice terms<textarea rows={2} value={String(preferences["billing.invoice_terms"] ?? "")} onChange={(e) => setPreferences({ ...preferences, "billing.invoice_terms": e.target.value })} /></label>
               <label>Invoice footer<input value={String(preferences["billing.invoice_footer"] ?? "")} onChange={(e) => setPreferences({ ...preferences, "billing.invoice_footer": e.target.value })} /></label>
               <label>Notification digest<select value={String(preferences["notifications.digest"] ?? "never")} onChange={(e) => setPreferences({ ...preferences, "notifications.digest": e.target.value })}><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="never">Never</option></select></label>
+              <label>Supplier GST state code<input value={String(preferences["gst.state_code"] ?? "")} onChange={(e) => setPreferences({ ...preferences, "gst.state_code": e.target.value })} placeholder="33" maxLength={2} /><span className="muted small">Two-digit GST state code; drives CGST/SGST vs IGST on invoices.</span></label>
+              <label>E-invoice provider<input value={String(preferences["gst.einvoice_provider"] ?? "")} onChange={(e) => setPreferences({ ...preferences, "gst.einvoice_provider": e.target.value })} placeholder="cleartax / custom / none" /></label>
+              <label>E-invoice client ID<input value={String(preferences["gst.einvoice_client_id"] ?? "")} onChange={(e) => setPreferences({ ...preferences, "gst.einvoice_client_id": e.target.value })} /></label>
+              <label>E-invoice client secret<input type="password" value={String(preferences["gst.einvoice_client_secret"] ?? "")} onChange={(e) => setPreferences({ ...preferences, "gst.einvoice_client_secret": e.target.value })} /></label>
+              <label>E-way bill provider<input value={String(preferences["gst.eway_provider"] ?? "")} onChange={(e) => setPreferences({ ...preferences, "gst.eway_provider": e.target.value })} placeholder="cleartax / custom / none" /></label>
+              <label>E-way bill API key<input type="password" value={String(preferences["gst.eway_api_key"] ?? "")} onChange={(e) => setPreferences({ ...preferences, "gst.eway_api_key": e.target.value })} /></label>
             </div>
             <div className="form-actions"><button className="btn btn-primary" type="submit">Save preferences</button></div>
           </form>
         )}
+        <InvoiceTemplateSettings me={me} />
+        <VerticalTemplateSettings me={me} />
+        <InboundChannelSettings me={me} />
+        <HardwareSettings me={me} />
+        <OrderApprovalSettings me={me} />
+        <DiscountSchemeSettings me={me} />
+        <UnitConversionsSettings me={me} />
         <div className="subsection">
           <div className="card-head">
             <div>
@@ -520,7 +718,7 @@ export function Settings({ me }: Props) {
       {section === "workforce" && <WorkforceSettings me={me} />}
 
       {section === "integrations" && <IntegrationsSettings me={me} />}
-      {section === "storefront" && <StorefrontSettings me={me} />}
+      {section === "storefront" && <><StorefrontSettings me={me} /><TenantDomainSettings me={me} /></>}
       {section === "mcp" && <MCPSettings me={me} />}
 
       {section === "team" && <>
@@ -589,12 +787,13 @@ export function Settings({ me }: Props) {
             </select></label>
             <label>Format<select value={scheduleForm.format} onChange={(e) => setScheduleForm({ ...scheduleForm, format: e.target.value })}><option value="csv">CSV</option><option value="xlsx">Excel</option></select></label>
             <label>Frequency<select value={scheduleForm.frequency} onChange={(e) => setScheduleForm({ ...scheduleForm, frequency: e.target.value })}><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></label>
+            <label>Email to<input type="email" value={scheduleForm.email} onChange={(e) => setScheduleForm({ ...scheduleForm, email: e.target.value })} placeholder="finance@example.com" /></label>
             <button className="btn btn-primary" type="submit">Schedule export</button>
           </form>
         )}
         {scheduledExports.length === 0 ? <p className="muted">No scheduled exports.</p> : (
           <div className="table-wrap"><table><thead><tr><th>Dataset</th><th>Format</th><th>Frequency</th><th>Next run</th><th /></tr></thead>
-            <tbody>{scheduledExports.map((item) => <tr key={item.id}><td>{humanize(item.dataset)}</td><td>{item.format}</td><td>{item.frequency}</td><td>{formatDate(item.next_run_at.slice(0, 10))}</td><td className="row-actions"><button className="btn btn-danger-ghost btn-sm" onClick={() => void deleteScheduledExport(item)}>Delete</button></td></tr>)}</tbody>
+            <tbody>{scheduledExports.map((item) => <tr key={item.id}><td>{humanize(item.dataset)}<div className="muted small">{item.email || "In-app only"}</div></td><td>{item.format}</td><td>{item.frequency}</td><td>{formatDate(item.next_run_at.slice(0, 10))}</td><td className="row-actions"><button className="btn btn-danger-ghost btn-sm" onClick={() => void deleteScheduledExport(item)}>Delete</button></td></tr>)}</tbody>
           </table></div>
         )}
       </section>
@@ -628,6 +827,8 @@ export function Settings({ me }: Props) {
       </section>
       )}
 
+      {section === "compliance" && <ComplianceSettings me={me} />}
+
       {section === "data" && <>
       <section className="card">
         <div className="card-head"><div><h3>Data import and export</h3><p className="muted">Import customers from CSV or Excel (.xlsx), or export tenant data as CSV.</p></div></div>
@@ -635,7 +836,7 @@ export function Settings({ me }: Props) {
           <div className="inline-form">
             <label className="grow">
               Import type
-              <select value={importType} onChange={(e) => { setImportType(e.target.value); setImportJob(null); }}>
+              <select value={importType} onChange={(e) => { setImportType(e.target.value); setImportJob(null); setImportPreview(null); setImportFile(null); }}>
                 <option value="customers">Customers</option>
                 <option value="suppliers">Suppliers</option>
                 <option value="products">Products</option>
@@ -648,17 +849,43 @@ export function Settings({ me }: Props) {
               CSV or Excel file
               <input type="file" accept=".csv,.xlsx,.xlsm,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={uploadImport} disabled={importing} />
             </label>
+            {importPreview && !importJob && (
+              <button className="btn btn-primary" onClick={validateImport} disabled={importing}>
+                Validate {importPreview.total_rows} row(s)
+              </button>
+            )}
             {importJob && importJob.job.status === "validated" && (
               <button className="btn btn-primary" onClick={confirmImport} disabled={importing}>
                 Import {importJob.job.valid_rows} valid row(s)
               </button>
             )}
+            {importJob && importJob.job.imported_rows > 0 && !importJob.job.rollback_status && (
+              <button className="btn btn-ghost" onClick={rollbackImport} disabled={importing}>Roll back import</button>
+            )}
+          </div>
+        )}
+        {importPreview && !importJob && (
+          <div className="subsection">
+            <div className="card-head"><div><h4>Map columns</h4><p className="muted">Match each field to a column from {importPreview.file_name}. Suggested matches are pre-selected.</p></div></div>
+            <div className="mapping-grid">
+              {importPreview.fields.map((field) => (
+                <label key={field.key}>{field.key.replaceAll("_", " ")}{field.required ? " *" : ""}
+                  <select value={importMapping[field.key] ?? ""} onChange={(e) => setImportMapping({ ...importMapping, [field.key]: e.target.value })}>
+                    <option value="">— skip —</option>
+                    {importPreview.headers.map((header) => <option key={header} value={header}>{header}</option>)}
+                  </select>
+                </label>
+              ))}
+            </div>
           </div>
         )}
         {importJob && (
-          <div className={`alert ${importJob.job.status === "failed" ? "alert-error" : "alert-success"}`}>
+          <div className={`alert ${importJob.job.status === "failed" || importJob.job.rollback_status === "partial" ? "alert-error" : "alert-success"}`}>
             <strong>{importJob.job.file_name}</strong>: {importJob.job.valid_rows} valid, {importJob.job.error_rows} error(s), {importJob.job.imported_rows} imported.
+            {importJob.job.rollback_status && <div>{importJob.job.rollback_message ?? `Rollback ${importJob.job.rollback_status}.`}</div>}
             <ul>{importJob.rows.filter((row) => row.error).map((row) => <li key={row.row_number}>Row {row.row_number}: {row.error}</li>)}</ul>
+            {importJob.job.valid_rows > 0 && <details><summary>Validation report ({importJob.rows.length} row(s))</summary>
+              <ul>{importJob.rows.slice(0, 25).map((row) => <li key={row.row_number}>Row {row.row_number}: {row.status}{row.error ? ` — ${row.error}` : ""}</li>)}</ul></details>}
           </div>
         )}
         <div className="form-actions">
@@ -675,6 +902,8 @@ export function Settings({ me }: Props) {
         </div>
       </section>
       </>}
+
+      {section === "data" && <OpeningBalances me={me} />}
 
       {section === "general" && (
       <section className="card">

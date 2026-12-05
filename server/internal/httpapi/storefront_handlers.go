@@ -31,27 +31,37 @@ type storefrontSection struct {
 	Body  string `json:"body"`
 }
 
+type storefrontCurrency struct {
+	Code   string `json:"code"`
+	Rate   string `json:"rate"`
+	Symbol string `json:"symbol"`
+}
+
 type storefrontSettings struct {
-	Enabled          bool                `json:"enabled"`
-	OrderingEnabled  bool                `json:"ordering_enabled"`
-	Headline         string              `json:"headline"`
-	Subheadline      string              `json:"subheadline"`
-	About            string              `json:"about"`
-	ContactEmail     string              `json:"contact_email"`
-	ContactPhone     string              `json:"contact_phone"`
-	FooterNote       string              `json:"footer_note"`
-	AccentColor      string              `json:"accent_color"`
-	BackgroundColor  string              `json:"background_color"`
-	SurfaceColor     string              `json:"surface_color"`
-	TextColor        string              `json:"text_color"`
-	FontFamily       string              `json:"font_family"`
-	CornerRadius     int                 `json:"corner_radius"`
-	MinOrderValue    string              `json:"min_order_value"`
-	LeadTimeDays     int                 `json:"lead_time_days"`
-	Sections         []storefrontSection `json:"sections"`
-	LogoAttachmentID string              `json:"logo_attachment_id"`
-	HeroAttachmentID string              `json:"hero_attachment_id"`
-	Gallery          []string            `json:"gallery"`
+	Enabled          bool                 `json:"enabled"`
+	OrderingEnabled  bool                 `json:"ordering_enabled"`
+	Headline         string               `json:"headline"`
+	Subheadline      string               `json:"subheadline"`
+	About            string               `json:"about"`
+	ContactEmail     string               `json:"contact_email"`
+	ContactPhone     string               `json:"contact_phone"`
+	FooterNote       string               `json:"footer_note"`
+	AccentColor      string               `json:"accent_color"`
+	BackgroundColor  string               `json:"background_color"`
+	SurfaceColor     string               `json:"surface_color"`
+	TextColor        string               `json:"text_color"`
+	FontFamily       string               `json:"font_family"`
+	CornerRadius     int                  `json:"corner_radius"`
+	MinOrderValue    string               `json:"min_order_value"`
+	LeadTimeDays     int                  `json:"lead_time_days"`
+	DepositPercent   int                  `json:"deposit_percent"`
+	Sections         []storefrontSection  `json:"sections"`
+	LogoAttachmentID string               `json:"logo_attachment_id"`
+	HeroAttachmentID string               `json:"hero_attachment_id"`
+	Gallery          []string             `json:"gallery"`
+	DefaultLanguage  string               `json:"default_language"`
+	Languages        []string             `json:"languages"`
+	Currencies       []storefrontCurrency `json:"currencies"`
 }
 
 func defaultStorefrontSettings() storefrontSettings {
@@ -73,8 +83,8 @@ func defaultStorefrontSettings() storefrontSettings {
 	}
 }
 
-// validateStorefrontImage ensures an attachment belongs to the tenant and is an image.
-func (a *API) validateStorefrontImage(ctx context.Context, tenantID, attachmentID string) error {
+// validateImageAttachment ensures an attachment belongs to the tenant and is an image.
+func (a *API) validateImageAttachment(ctx context.Context, tenantID, attachmentID string) error {
 	if attachmentID == "" {
 		return nil
 	}
@@ -102,7 +112,7 @@ func (a *API) handleGetStorefrontSettings(w http.ResponseWriter, r *http.Request
 		return
 	}
 	settings := defaultStorefrontSettings()
-	var sections, gallery []byte
+	var sections, gallery, languagesRaw, currenciesRaw []byte
 	var minOrder string
 	businessName := p.ActiveTenant.DisplayName
 	_ = a.pool.QueryRow(r.Context(), `
@@ -112,14 +122,17 @@ func (a *API) handleGetStorefrontSettings(w http.ResponseWriter, r *http.Request
 		SELECT enabled, ordering_enabled, headline, COALESCE(subheadline,''), COALESCE(about,''),
 		       COALESCE(contact_email::text,''), COALESCE(contact_phone,''), COALESCE(footer_note,''),
 		       accent_color, background_color, surface_color, text_color, font_family,
-		       corner_radius, min_order_value::text, lead_time_days, sections,
-		       COALESCE(logo_attachment_id::text,''), COALESCE(hero_attachment_id::text,''), gallery
+		       corner_radius, min_order_value::text, lead_time_days, deposit_percent, sections,
+		       COALESCE(logo_attachment_id::text,''), COALESCE(hero_attachment_id::text,''), gallery,
+		       default_language, supported_languages, supported_currencies
 		FROM tenant_storefronts WHERE tenant_id = $1`, p.ActiveTenant.ID).Scan(
 		&settings.Enabled, &settings.OrderingEnabled, &settings.Headline, &settings.Subheadline,
 		&settings.About, &settings.ContactEmail, &settings.ContactPhone, &settings.FooterNote,
 		&settings.AccentColor, &settings.BackgroundColor, &settings.SurfaceColor, &settings.TextColor,
-		&settings.FontFamily, &settings.CornerRadius, &minOrder, &settings.LeadTimeDays, &sections,
-		&settings.LogoAttachmentID, &settings.HeroAttachmentID, &gallery)
+		&settings.FontFamily, &settings.CornerRadius, &minOrder, &settings.LeadTimeDays,
+		&settings.DepositPercent, &sections,
+		&settings.LogoAttachmentID, &settings.HeroAttachmentID, &gallery,
+		&settings.DefaultLanguage, &languagesRaw, &currenciesRaw)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		a.fail(w, r, err)
 		return
@@ -179,7 +192,7 @@ func (a *API) handleUpdateStorefrontSettings(w http.ResponseWriter, r *http.Requ
 	}
 	req.Gallery = gallery
 	for _, id := range append([]string{req.LogoAttachmentID, req.HeroAttachmentID}, gallery...) {
-		if err := a.validateStorefrontImage(r.Context(), p.ActiveTenant.ID, id); err != nil {
+		if err := a.validateImageAttachment(r.Context(), p.ActiveTenant.ID, id); err != nil {
 			a.fail(w, r, err)
 			return
 		}
@@ -198,6 +211,49 @@ func (a *API) handleUpdateStorefrontSettings(w http.ResponseWriter, r *http.Requ
 		a.fail(w, r, err)
 		return
 	}
+	if req.DefaultLanguage == "" {
+		req.DefaultLanguage = "en"
+	}
+	validLocale := map[string]bool{"en": true, "hi": true, "ta": true, "gu": true}
+	if !validLocale[req.DefaultLanguage] {
+		a.fail(w, r, invalid("default_language", "INVALID", "Supported languages are en, hi, ta and gu."))
+		return
+	}
+	if len(req.Languages) == 0 {
+		req.Languages = []string{req.DefaultLanguage}
+	}
+	seenLocale := map[string]bool{}
+	locales := []string{}
+	for _, language := range req.Languages {
+		if !validLocale[language] {
+			a.fail(w, r, invalid("languages", "INVALID", "Supported languages are en, hi, ta and gu."))
+			return
+		}
+		if !seenLocale[language] {
+			seenLocale[language] = true
+			locales = append(locales, language)
+		}
+	}
+	req.Languages = locales
+	if len(req.Currencies) > 8 {
+		a.fail(w, r, invalid("currencies", "OUT_OF_RANGE", "Add at most 8 storefront currencies."))
+		return
+	}
+	for index, currency := range req.Currencies {
+		currency.Code = strings.ToUpper(strings.TrimSpace(currency.Code))
+		if len(currency.Code) != 3 {
+			a.fail(w, r, invalid("currencies", "INVALID", "Currency codes must be three letters."))
+			return
+		}
+		rate, err := decimal.NewFromString(strings.TrimSpace(currency.Rate))
+		if err != nil || rate.LessThanOrEqual(decimal.Zero) {
+			a.fail(w, r, invalid("currencies", "INVALID", "Currency rates must be positive numbers."))
+			return
+		}
+		req.Currencies[index] = currency
+	}
+	languagesJSON, _ := json.Marshal(req.Languages)
+	currenciesJSON, _ := json.Marshal(req.Currencies)
 	galleryJSON, err := json.Marshal(req.Gallery)
 	if err != nil {
 		a.fail(w, r, err)
@@ -207,10 +263,11 @@ func (a *API) handleUpdateStorefrontSettings(w http.ResponseWriter, r *http.Requ
 		INSERT INTO tenant_storefronts
 			(tenant_id, enabled, ordering_enabled, headline, subheadline, about, contact_email, contact_phone,
 			 footer_note, accent_color, background_color, surface_color, text_color, font_family,
-			 corner_radius, min_order_value, lead_time_days, sections,
-			 logo_attachment_id, hero_attachment_id, gallery)
-		VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,'')::citext,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,
-		        NULLIF($19,'')::uuid,NULLIF($20,'')::uuid,$21::jsonb)
+			 corner_radius, min_order_value, lead_time_days, deposit_percent, sections,
+			 logo_attachment_id, hero_attachment_id, gallery,
+			 default_language, supported_languages, supported_currencies)
+		VALUES ($1,$2,$3,$4,$5,$6,NULLIF($7,'')::citext,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19::jsonb,
+		        NULLIF($20,'')::uuid,NULLIF($21,'')::uuid,$22::jsonb,$23,$24::jsonb,$25::jsonb)
 		ON CONFLICT (tenant_id) DO UPDATE SET
 			enabled = EXCLUDED.enabled,
 			ordering_enabled = EXCLUDED.ordering_enabled,
@@ -228,15 +285,20 @@ func (a *API) handleUpdateStorefrontSettings(w http.ResponseWriter, r *http.Requ
 			corner_radius = EXCLUDED.corner_radius,
 			min_order_value = EXCLUDED.min_order_value,
 			lead_time_days = EXCLUDED.lead_time_days,
+			deposit_percent = EXCLUDED.deposit_percent,
 			sections = EXCLUDED.sections,
 			logo_attachment_id = EXCLUDED.logo_attachment_id,
 			hero_attachment_id = EXCLUDED.hero_attachment_id,
 			gallery = EXCLUDED.gallery,
+			default_language = EXCLUDED.default_language,
+			supported_languages = EXCLUDED.supported_languages,
+			supported_currencies = EXCLUDED.supported_currencies,
 			updated_at = now()`,
 		p.ActiveTenant.ID, req.Enabled, req.OrderingEnabled, req.Headline, req.Subheadline, req.About,
 		req.ContactEmail, req.ContactPhone, req.FooterNote, req.AccentColor, req.BackgroundColor,
 		req.SurfaceColor, req.TextColor, req.FontFamily, req.CornerRadius, minOrder.StringFixed(4),
-		req.LeadTimeDays, string(sectionsJSON), req.LogoAttachmentID, req.HeroAttachmentID, string(galleryJSON))
+		req.LeadTimeDays, req.DepositPercent, string(sectionsJSON), req.LogoAttachmentID, req.HeroAttachmentID,
+		string(galleryJSON), req.DefaultLanguage, string(languagesJSON), string(currenciesJSON))
 	if err != nil {
 		a.fail(w, r, err)
 		return
@@ -300,6 +362,9 @@ func validateStorefrontSettings(req *storefrontSettings) error {
 	if req.LeadTimeDays < 0 || req.LeadTimeDays > 365 {
 		return invalid("lead_time_days", "OUT_OF_RANGE", "Lead time must be between 0 and 365 days.")
 	}
+	if req.DepositPercent < 0 || req.DepositPercent > 100 {
+		return invalid("deposit_percent", "OUT_OF_RANGE", "Deposit must be between 0 and 100 percent.")
+	}
 	if len(req.Sections) > 8 {
 		return invalid("sections", "OUT_OF_RANGE", "Add at most 8 content sections.")
 	}
@@ -320,13 +385,17 @@ func validateStorefrontSettings(req *storefrontSettings) error {
 }
 
 type publicStorefrontProduct struct {
-	ID          string `json:"id"`
-	SKU         string `json:"sku"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Unit        string `json:"unit"`
-	Price       string `json:"price"`
-	TaxRate     string `json:"tax_rate"`
+	ID           string `json:"id"`
+	SKU          string `json:"sku"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Unit         string `json:"unit"`
+	Price        string `json:"price"`
+	TaxRate      string `json:"tax_rate"`
+	Category     string `json:"category,omitempty"`
+	ImageURL     string `json:"image_url,omitempty"`
+	StockStatus  string `json:"stock_status"`
+	LeadTimeDays *int   `json:"lead_time_days,omitempty"`
 }
 
 func (a *API) handlePublicStorefront(w http.ResponseWriter, r *http.Request) {
@@ -345,6 +414,9 @@ func (a *API) handlePublicStorefront(w http.ResponseWriter, r *http.Request) {
 		logoAttachmentID string
 		heroAttachmentID string
 		settings         = defaultStorefrontSettings()
+		defaultLanguage  string
+		languagesRaw     []byte
+		currenciesRaw    []byte
 	)
 	err := a.pool.QueryRow(r.Context(), `
 		SELECT t.id, COALESCE(NULLIF(bp.business_name,''), t.display_name), t.default_currency,
@@ -352,8 +424,9 @@ func (a *API) handlePublicStorefront(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(s.subheadline,''), COALESCE(s.about,''), COALESCE(s.contact_email::text,''),
 		       COALESCE(s.contact_phone,''), COALESCE(s.footer_note,''), s.accent_color,
 		       s.background_color, s.surface_color, s.text_color, s.font_family,
-		       s.corner_radius, s.min_order_value::text, s.lead_time_days, s.sections,
-		       COALESCE(s.logo_attachment_id::text,''), COALESCE(s.hero_attachment_id::text,''), s.gallery
+		       s.corner_radius, s.min_order_value::text, s.lead_time_days, s.deposit_percent, s.sections,
+		       COALESCE(s.logo_attachment_id::text,''), COALESCE(s.hero_attachment_id::text,''), s.gallery,
+		       s.default_language, s.supported_languages, s.supported_currencies
 		FROM tenants t
 		JOIN tenant_storefronts s ON s.tenant_id = t.id
 		LEFT JOIN tenant_business_profiles bp ON bp.tenant_id = t.id
@@ -362,8 +435,9 @@ func (a *API) handlePublicStorefront(w http.ResponseWriter, r *http.Request) {
 		&settings.Headline, &settings.Subheadline, &settings.About, &settings.ContactEmail,
 		&settings.ContactPhone, &settings.FooterNote, &settings.AccentColor, &settings.BackgroundColor,
 		&settings.SurfaceColor, &settings.TextColor, &settings.FontFamily, &settings.CornerRadius,
-		&settings.MinOrderValue, &settings.LeadTimeDays, &sectionsRaw,
-		&logoAttachmentID, &heroAttachmentID, &galleryRaw)
+		&settings.MinOrderValue, &settings.LeadTimeDays, &settings.DepositPercent, &sectionsRaw,
+		&logoAttachmentID, &heroAttachmentID, &galleryRaw,
+		&defaultLanguage, &languagesRaw, &currenciesRaw)
 	if err != nil || !settings.Enabled {
 		a.fail(w, r, errNotFound)
 		return
@@ -382,13 +456,61 @@ func (a *API) handlePublicStorefront(w http.ResponseWriter, r *http.Request) {
 	if settings.Gallery == nil {
 		settings.Gallery = []string{}
 	}
+	var languages []string
+	var currencies []storefrontCurrency
+	_ = json.Unmarshal(languagesRaw, &languages)
+	_ = json.Unmarshal(currenciesRaw, &currencies)
+	if len(languages) == 0 {
+		languages = []string{"en", "hi", "ta", "gu"}
+	}
+	language := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lang")))
+	if language == "" {
+		language = defaultLanguage
+	}
+	languageAllowed := false
+	for _, item := range languages {
+		if item == language {
+			languageAllowed = true
+		}
+	}
+	if !languageAllowed {
+		language = "en"
+	}
+	displayCurrency := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("currency")))
+	if displayCurrency == "" {
+		displayCurrency = currency
+	}
+	rate := decimal.NewFromInt(1)
+	currencyAllowed := displayCurrency == currency
+	for _, item := range currencies {
+		if strings.EqualFold(item.Code, displayCurrency) {
+			parsed, err := decimal.NewFromString(item.Rate)
+			if err == nil && parsed.GreaterThan(decimal.Zero) {
+				rate = parsed
+				currencyAllowed = true
+			}
+		}
+	}
+	if !currencyAllowed {
+		displayCurrency = currency
+		rate = decimal.NewFromInt(1)
+	}
+	translations := map[string]map[string]string{
+		"en": {"catalogue": "Catalogue", "add_to_order": "Add to order", "your_order": "Your order", "send_order": "Send order", "contact": "Contact", "about": "About", "language": "Language", "currency": "Currency"},
+		"hi": {"catalogue": "उत्पाद सूची", "add_to_order": "ऑर्डर में जोड़ें", "your_order": "आपका ऑर्डर", "send_order": "ऑर्डर भेजें", "contact": "संपर्क", "about": "परिचय", "language": "भाषा", "currency": "मुद्रा"},
+		"ta": {"catalogue": "பொருட்கள்", "add_to_order": "ஆர்டரில் சேர்", "your_order": "உங்கள் ஆர்டர்", "send_order": "ஆர்டரை அனுப்பு", "contact": "தொடர்பு", "about": "பற்றி", "language": "மொழி", "currency": "நாணயம்"},
+		"gu": {"catalogue": "કૅટલોગ", "add_to_order": "ઓર્ડરમાં ઉમેરો", "your_order": "તમારો ઓર્ડર", "send_order": "ઓર્ડર મોકલો", "contact": "સંપર્ક", "about": "વિશે", "language": "ભાષા", "currency": "ચલણ"},
+	}
 
 	products := []publicStorefrontProduct{}
 	rows, err := a.pool.Query(r.Context(), `
 		SELECT p.id::text, p.sku, p.name, COALESCE(p.description,''), COALESCE(u.code,'pcs'),
-		       p.default_sale_rate::text, p.default_tax_rate::text
+		       p.default_sale_rate::text, p.default_tax_rate::text,
+		       COALESCE(pc.name,''), COALESCE(p.image_attachment_id::text,''),
+		       p.stock_status, p.lead_time_days
 		FROM products p
 		LEFT JOIN units_of_measure u ON u.tenant_id = p.tenant_id AND u.id = p.base_unit_id
+		LEFT JOIN product_categories pc ON pc.tenant_id = p.tenant_id AND pc.id = p.category_id
 		WHERE p.tenant_id = $1 AND p.status = 'active' AND p.default_sale_rate IS NOT NULL
 		ORDER BY p.name LIMIT 200`, tenantID)
 	if err != nil {
@@ -397,13 +519,18 @@ func (a *API) handlePublicStorefront(w http.ResponseWriter, r *http.Request) {
 	}
 	for rows.Next() {
 		var product publicStorefrontProduct
+		var imageID string
 		if err := rows.Scan(&product.ID, &product.SKU, &product.Name, &product.Description,
-			&product.Unit, &product.Price, &product.TaxRate); err != nil {
+			&product.Unit, &product.Price, &product.TaxRate, &product.Category, &imageID,
+			&product.StockStatus, &product.LeadTimeDays); err != nil {
 			rows.Close()
 			a.fail(w, r, err)
 			return
 		}
-		product.Price = moneyString(decimal.RequireFromString(product.Price))
+		product.Price = moneyString(decimal.RequireFromString(product.Price).Mul(rate))
+		if imageID != "" {
+			product.ImageURL = "/api/v1/public/storefront/" + slug + "/media/" + imageID
+		}
 		products = append(products, product)
 	}
 	rows.Close()
@@ -431,14 +558,21 @@ func (a *API) handlePublicStorefront(w http.ResponseWriter, r *http.Request) {
 		gallery = append(gallery, map[string]string{"id": id, "url": mediaURL(id)})
 	}
 	writeData(w, http.StatusOK, map[string]any{
-		"slug":          slug,
-		"business_name": tenantName,
-		"currency":      currency,
-		"logo_url":      logoURL,
-		"hero_url":      heroURL,
-		"gallery":       gallery,
-		"settings":      settings,
-		"products":      products,
+		"slug":             slug,
+		"business_name":    tenantName,
+		"currency":         displayCurrency,
+		"base_currency":    currency,
+		"exchange_rate":    rate.StringFixed(6),
+		"language":         language,
+		"default_language": defaultLanguage,
+		"languages":        languages,
+		"currencies":       currencies,
+		"translations":     translations[language],
+		"logo_url":         logoURL,
+		"hero_url":         heroURL,
+		"gallery":          gallery,
+		"settings":         settings,
+		"products":         products,
 	}, nil)
 }
 
@@ -486,7 +620,9 @@ func (a *API) handlePublicStorefrontMedia(w http.ResponseWriter, r *http.Request
 		JOIN attachments a ON a.tenant_id = s.tenant_id
 		WHERE t.slug = $1 AND t.status <> 'closed' AND s.enabled
 		  AND a.id = $2::uuid
-		  AND (s.logo_attachment_id = a.id OR s.hero_attachment_id = a.id OR s.gallery ? a.id::text)`,
+		  AND (s.logo_attachment_id = a.id OR s.hero_attachment_id = a.id OR s.gallery ? a.id::text
+		       OR EXISTS (SELECT 1 FROM products p
+		                  WHERE p.tenant_id = s.tenant_id AND p.image_attachment_id = a.id))`,
 		slug, attachmentID).Scan(&objectKey, &filename, &mimeType)
 	if err != nil || !safeInlineImage(mimeType) {
 		a.fail(w, r, errNotFound)
@@ -518,9 +654,13 @@ type storefrontOrderRequest struct {
 		Phone   string `json:"phone"`
 		Company string `json:"company"`
 	} `json:"customer"`
-	Lines         []storefrontOrderLine `json:"lines"`
-	Notes         string                `json:"notes"`
-	RequestedDate string                `json:"requested_date"`
+	Lines            []storefrontOrderLine `json:"lines"`
+	Notes            string                `json:"notes"`
+	RequestedDate    string                `json:"requested_date"`
+	CustomerPONumber string                `json:"customer_po_number"`
+	DeliveryAddress  string                `json:"delivery_address"`
+	ShippingTerms    string                `json:"shipping_terms"`
+	Currency         string                `json:"currency"`
 }
 
 func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request) {
@@ -539,6 +679,13 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 	req.Customer.Phone = strings.TrimSpace(req.Customer.Phone)
 	req.Customer.Company = strings.TrimSpace(req.Customer.Company)
 	req.Notes = strings.TrimSpace(req.Notes)
+	req.CustomerPONumber = strings.TrimSpace(req.CustomerPONumber)
+	req.DeliveryAddress = strings.TrimSpace(req.DeliveryAddress)
+	req.ShippingTerms = strings.TrimSpace(req.ShippingTerms)
+	if len(req.CustomerPONumber) > 80 || len(req.DeliveryAddress) > 500 || len(req.ShippingTerms) > 160 {
+		a.fail(w, r, invalid("customer_po_number", "TOO_LONG", "The PO number, address or shipping terms are too long."))
+		return
+	}
 	if req.Customer.Name == "" || len(req.Customer.Name) > 200 {
 		a.fail(w, r, invalid("customer.name", "REQUIRED", "Add your name so the team can reach you."))
 		return
@@ -566,18 +713,39 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 		leadTime       int
 		minOrderRaw    string
 		orderingActive bool
+		currenciesRaw  []byte
 	)
 	err := a.pool.QueryRow(r.Context(), `
-		SELECT t.id, t.default_currency, s.lead_time_days, s.min_order_value::text, s.ordering_enabled
+		SELECT t.id, t.default_currency, s.lead_time_days, s.min_order_value::text, s.ordering_enabled,
+		       s.supported_currencies
 		FROM tenants t
 		JOIN tenant_storefronts s ON s.tenant_id = t.id
 		WHERE t.slug = $1 AND s.enabled AND t.status NOT IN ('closed','suspended')`, slug).Scan(
-		&tenantID, &currency, &leadTime, &minOrderRaw, &orderingActive)
+		&tenantID, &currency, &leadTime, &minOrderRaw, &orderingActive, &currenciesRaw)
 	if err != nil || !orderingActive {
 		a.fail(w, r, errNotFound)
 		return
 	}
 	minOrder := decimal.RequireFromString(minOrderRaw)
+	orderCurrency := currency
+	orderRate := decimal.NewFromInt(1)
+	var supportedCurrencies []storefrontCurrency
+	_ = json.Unmarshal(currenciesRaw, &supportedCurrencies)
+	if requested := strings.ToUpper(strings.TrimSpace(req.Currency)); requested != "" {
+		for _, item := range supportedCurrencies {
+			if strings.EqualFold(item.Code, requested) {
+				parsed, err := decimal.NewFromString(item.Rate)
+				if err == nil && parsed.GreaterThan(decimal.Zero) {
+					orderCurrency = requested
+					orderRate = parsed
+				}
+			}
+		}
+	}
+	currency = orderCurrency
+	if minOrder.IsPositive() {
+		minOrder = minOrder.Mul(orderRate)
+	}
 
 	received := time.Now()
 	promised := received.AddDate(0, 0, leadTime)
@@ -637,7 +805,7 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 				return scanErr
 			}
 			catalogue[id] = catalogueItem{Name: name, Unit: unit,
-				Rate: decimal.RequireFromString(rate), TaxRate: decimal.RequireFromString(taxRate)}
+				Rate: decimal.RequireFromString(rate).Mul(orderRate), TaxRate: decimal.RequireFromString(taxRate)}
 		}
 		rows.Close()
 		if rowsErr := rows.Err(); rowsErr != nil {
@@ -727,6 +895,18 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 			}
 		}
 
+		if req.CustomerPONumber != "" {
+			var existing string
+			err := tx.QueryRow(r.Context(), `
+				SELECT order_number FROM sales_orders
+				WHERE tenant_id = $1 AND customer_id = $2 AND status <> 'cancelled'
+				  AND customer_po_number IS NOT NULL AND lower(customer_po_number) = lower($3)
+				LIMIT 1`, tenantID, customerID, req.CustomerPONumber).Scan(&existing)
+			if err == nil {
+				return invalid("customer_po_number", "DUPLICATE_PO", "An order with this customer PO already exists: "+existing+".")
+			}
+		}
+
 		notes := "Placed through the online storefront."
 		notes += "\nContact: " + req.Customer.Name
 		if req.Customer.Company != "" {
@@ -750,13 +930,15 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO sales_orders
 				(tenant_id, order_number, customer_id, received_date, promised_delivery_date,
-				 status, priority, currency, subtotal, tax_total, grand_total, notes,
+				 status, priority, currency, subtotal, tax_total, grand_total,
+				 customer_po_number, delivery_address, shipping_terms, notes,
 				 specification, specification_snapshot)
-			VALUES ($1,$2,$3,$4,$5,'draft','normal',$6,$7,$8,$9,$10,'{}'::jsonb,'{}'::jsonb)
+			VALUES ($1,$2,$3,$4,$5,'draft','normal',$6,$7,$8,$9,$10,$11,$12,$13,'{}'::jsonb,'{}'::jsonb)
 			RETURNING id`,
 			tenantID, number, customerID, received.Format("2006-01-02"), promised.Format("2006-01-02"),
 			currency, subtotal.StringFixed(4), taxTotal.StringFixed(4), grandTotal.StringFixed(4),
-			notes).Scan(&orderID); err != nil {
+			nullIfEmpty(req.CustomerPONumber), nullIfEmpty(req.DeliveryAddress),
+			nullIfEmpty(req.ShippingTerms), notes).Scan(&orderID); err != nil {
 			return err
 		}
 		for i, line := range resolved {

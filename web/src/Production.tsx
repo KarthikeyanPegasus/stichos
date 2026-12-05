@@ -1,4 +1,8 @@
 import { FormEvent, useEffect, useState } from "react";
+import { ProductionRisk } from "./ProductionRisk";
+import { ProductionGantt } from "./ProductionGantt";
+import { ProductionSamples } from "./ProductionSamples";
+import { PageLoading, PageError } from "./PageState";
 import { createPortal } from "react-dom";
 import { ApiError, CapacityRow, Machine, Me, OutsourcedOperation, ProductionDaily, ProductionEntry, ProductionRoute, SalesOrder, StageHandoff, Supplier, TenantShift, WIPRow, WorkCenter, Worker, WorkOrder, configApi, opsApi, peopleApi, productionApi, productionExtrasApi, salesApi } from "./api";
 import { addDaysISO, formatDate, formatMoney, humanize, statusTone, todayISO } from "./format";
@@ -6,7 +10,18 @@ import { Attachments } from "./Attachments";
 import { UnitSelect } from "./UnitSelect";
 
 type Props = { me: Me };
-type Tab = "orders" | "routes" | "wip" | "capacity";
+type Tab = "orders" | "routes" | "wip" | "capacity" | "risk" | "gantt" | "samples";
+type QuickRow = {
+  work_order_id: string; stage_id: string; production_date: string; unit: string;
+  input_quantity: string; good_quantity: string; reject_quantity: string;
+  rework_quantity: string; hours_worked: string; notes: string;
+  stages: NonNullable<WorkOrder["stages"]>;
+};
+const emptyQuickRow = (): QuickRow => ({
+  work_order_id: "", stage_id: "", production_date: todayISO(), unit: "pcs",
+  input_quantity: "", good_quantity: "", reject_quantity: "0", rework_quantity: "0",
+  hours_worked: "", notes: "", stages: [],
+});
 
 export function Production({ me }: Props) {
   const [tab, setTab] = useState<Tab>("orders");
@@ -34,6 +49,8 @@ export function Production({ me }: Props) {
   const [showOrderForm, setShowOrderForm] = useState(false);
   const [showRouteForm, setShowRouteForm] = useState(false);
   const [showEntryDrawer, setShowEntryDrawer] = useState(false);
+  const [showQuickGrid, setShowQuickGrid] = useState(false);
+  const [quickRows, setQuickRows] = useState<QuickRow[]>([]);
   const [entryStages, setEntryStages] = useState<WorkOrder["stages"]>([]);
 
   const [orderForm, setOrderForm] = useState({
@@ -65,6 +82,74 @@ export function Production({ me }: Props) {
       document.body.style.overflow = "";
     };
   }, [showEntryDrawer]);
+
+  async function openQuickGrid() {
+    setError(null); setNotice(null);
+    setQuickRows([emptyQuickRow(), emptyQuickRow(), emptyQuickRow()]);
+    setShowQuickGrid(true);
+  }
+
+  function updateQuickRow(index: number, patch: Partial<QuickRow>) {
+    setQuickRows((rows) => rows.map((row, i) => i === index ? { ...row, ...patch } : row));
+  }
+
+  async function quickWorkOrder(index: number, workOrderID: string) {
+    updateQuickRow(index, { work_order_id: workOrderID, stage_id: "", stages: [] });
+    if (!workOrderID) return;
+    try {
+      const result = await productionApi.workOrder(workOrderID);
+      updateQuickRow(index, { stages: result.data.stages ?? [] });
+    } catch {
+      setError("Could not load stages for the selected work order.");
+    }
+  }
+
+  async function submitQuickGrid() {
+    const filled = quickRows.filter((row) => row.work_order_id);
+    if (filled.length === 0) { setError("Choose at least one work order."); return; }
+    setSaving(true); setError(null); setNotice(null);
+    try {
+      const result = await productionApi.bulkCreateEntries(filled.map((row) => ({
+        work_order_id: row.work_order_id,
+        work_order_stage_id: row.stage_id,
+        production_date: row.production_date,
+        unit: row.unit,
+        input_quantity: row.input_quantity || "0",
+        good_quantity: row.good_quantity || "0",
+        reject_quantity: row.reject_quantity || "0",
+        rework_quantity: row.rework_quantity || "0",
+        hours_worked: row.hours_worked,
+        notes: row.notes,
+      })));
+      setNotice(`${result.data.length} production row${result.data.length === 1 ? "" : "s"} recorded.`);
+      setShowQuickGrid(false);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not save the quick grid.");
+    } finally { setSaving(false); }
+  }
+
+  async function assignStageWorker(stageID: string, workerID: string) {
+    setSaving(true); setError(null);
+    try {
+      await productionApi.assignStage(stageID, workerID);
+      if (selected) await openOrder(selected.id);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not assign the stage.");
+    } finally { setSaving(false); }
+  }
+
+  async function copyPreviousDay() {
+    if (!window.confirm("Copy the most recent production day's entries onto today?")) return;
+    setSaving(true); setError(null); setNotice(null);
+    try {
+      const result = await productionApi.copyPreviousDay(todayISO());
+      setNotice(`Copied ${result.data.copied} entr${result.data.copied === 1 ? "y" : "ies"} from ${result.data.from_date}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not copy the previous production day.");
+    } finally { setSaving(false); }
+  }
 
   async function load() {
     setLoading(true); setError(null);
@@ -260,17 +345,22 @@ export function Production({ me }: Props) {
           <button className={tab === "routes" ? "active" : ""} onClick={() => setTab("routes")}>Routes</button>
           <button className={tab === "wip" ? "active" : ""} onClick={() => setTab("wip")}>WIP ageing</button>
           <button className={tab === "capacity" ? "active" : ""} onClick={() => setTab("capacity")}>Capacity</button>
+          <button className={tab === "risk" ? "active" : ""} onClick={() => setTab("risk")}>At risk</button>
+          <button className={tab === "gantt" ? "active" : ""} onClick={() => setTab("gantt")}>Gantt</button>
+          <button className={tab === "samples" ? "active" : ""} onClick={() => setTab("samples")}>Samples</button>
         </div>
         {tab === "orders" && canCreate && (
           <div className="row-actions">
             <button className="btn btn-ghost" onClick={() => openEntryDrawer()}>Record production</button>
+            <button className="btn btn-ghost" onClick={() => void copyPreviousDay()} disabled={saving}>Copy previous day</button>
+            <button className="btn btn-ghost" onClick={() => void openQuickGrid()} disabled={saving}>Quick grid</button>
             <button className="btn btn-primary" onClick={() => setShowOrderForm((v) => !v)}>{showOrderForm ? "Close" : "New work order"}</button>
           </div>
         )}
         {tab === "routes" && canCreate && <button className="btn btn-primary" onClick={() => setShowRouteForm((v) => !v)}>{showRouteForm ? "Close" : "New route"}</button>}
       </section>
 
-      {error && <div className="alert alert-error" role="alert">{error}</div>}
+      {error && <PageError message={error} />}
       {notice && <div className="alert alert-success">{notice}</div>}
 
       {tab === "orders" && showOrderForm && canCreate && (
@@ -322,8 +412,8 @@ export function Production({ me }: Props) {
               </div>
             </div>
             <div className="sheet-body">
-          <div className="table-wrap"><table><thead><tr><th>Stage</th><th className="num">Planned</th><th className="num">Input</th><th className="num">Good</th><th className="num">Rework</th><th className="num">Reject</th><th>Status</th></tr></thead>
-            <tbody>{(selected.stages ?? []).map((s) => <tr key={s.id}><td><strong>{s.name}</strong><span className="muted small"> · {s.stage_code}</span></td><td className="num">{Number(s.planned_quantity).toLocaleString("en-IN")}</td><td className="num">{Number(s.input_quantity).toLocaleString("en-IN")}</td><td className="num">{Number(s.good_quantity).toLocaleString("en-IN")}</td><td className="num">{Number(s.rework_quantity).toLocaleString("en-IN")}</td><td className="num">{Number(s.reject_quantity).toLocaleString("en-IN")}</td><td><span className={`badge ${statusTone(s.status)}`}>{humanize(s.status)}</span></td></tr>)}</tbody>
+          <div className="table-wrap"><table><thead><tr><th>Stage</th><th className="num">Planned</th><th className="num">Input</th><th className="num">Good</th><th className="num">Rework</th><th className="num">Reject</th><th>Worker</th><th>Status</th></tr></thead>
+            <tbody>{(selected.stages ?? []).map((s) => <tr key={s.id}><td><strong>{s.name}</strong><span className="muted small"> · {s.stage_code}</span></td><td className="num">{Number(s.planned_quantity).toLocaleString("en-IN")}</td><td className="num">{Number(s.input_quantity).toLocaleString("en-IN")}</td><td className="num">{Number(s.good_quantity).toLocaleString("en-IN")}</td><td className="num">{Number(s.rework_quantity).toLocaleString("en-IN")}</td><td className="num">{Number(s.reject_quantity).toLocaleString("en-IN")}</td><td>{canEdit ? <select value={s.assigned_worker_id ?? ""} onChange={(e) => void assignStageWorker(s.id, e.target.value)} disabled={saving}><option value="">Unassigned</option>{workers.map((w) => <option key={w.id} value={w.id}>{w.worker_code} · {w.name}</option>)}</select> : (s.assigned_worker_name ?? "—")}</td><td><span className={`badge ${statusTone(s.status)}`}>{humanize(s.status)}</span></td></tr>)}</tbody>
           </table></div>
           {canCreate && !["completed", "closed", "cancelled"].includes(selected.status) && (
             <div className="subsection">
@@ -373,6 +463,10 @@ export function Production({ me }: Props) {
         </>
       ), document.body)}
 
+      {tab === "risk" && <ProductionRisk />}
+      {tab === "gantt" && <ProductionGantt canEdit={canEdit} />}
+      {tab === "samples" && <ProductionSamples canEdit={canEdit} />}
+
       {tab === "wip" && (
         <section className="card">
           <div className="card-head"><div><h3>WIP ageing</h3><p className="muted">{wipMeta ? `${Number(wipMeta.total_wip).toLocaleString("en-IN")} WIP qty · ${formatMoney(wipMeta.total_wip_value ?? 0)} value · max ${wipMeta.max_age_days} day(s)` : "Work-in-progress by stage"}</p></div></div>
@@ -415,7 +509,7 @@ export function Production({ me }: Props) {
       {tab === "orders" && (
         <section className="card">
           <div className="card-head"><div><h3>Work orders</h3><p className="muted">{orders.length} work order{orders.length === 1 ? "" : "s"}</p></div></div>
-          {loading ? <p className="muted">Loading work orders…</p> : orders.length === 0 ? <div className="empty-state"><strong>No work orders yet</strong><p>Create a work order, release it and record daily output.</p></div> : (
+          {loading ? <PageLoading label="Loading work orders…" /> : orders.length === 0 ? <div className="empty-state"><strong>No work orders yet</strong><p>Create a work order, release it and record daily output.</p></div> : (
             <div className="table-wrap"><table><thead><tr><th>WO</th><th>Description</th><th>Dates</th><th>Priority</th><th>Status</th><th className="num">Target</th><th className="num">Completed</th><th /></tr></thead>
               <tbody>{orders.map((o) => <tr key={o.id}><td className="mono">{o.work_order_number}</td><td><strong>{o.description}</strong></td><td>{formatDate(o.planned_start)} → {formatDate(o.planned_end)}</td><td>{humanize(o.priority)}</td><td><span className={`badge ${statusTone(o.status)}`}>{humanize(o.status)}</span></td><td className="num">{Number(o.target_quantity).toLocaleString("en-IN")}</td><td className="num">{Number(o.completed_quantity).toLocaleString("en-IN")}</td><td className="row-actions"><button className="link" onClick={() => void openOrder(o.id)}>View</button></td></tr>)}</tbody>
             </table></div>
@@ -449,6 +543,35 @@ export function Production({ me }: Props) {
           </table></div>
         </section>
       )}
+      {showQuickGrid && createPortal((
+        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowQuickGrid(false); }}>
+          <div className="modal-card quick-grid-card" role="dialog" aria-modal="true" aria-label="Quick production grid" onClick={(event) => event.stopPropagation()}>
+            <div className="card-head"><div><h3>Quick production grid</h3><p className="muted">Record a full shift in one transaction. Rows without a work order are skipped.</p></div><button className="icon-btn" onClick={() => setShowQuickGrid(false)} aria-label="Close">×</button></div>
+            <div className="table-wrap"><table className="quick-grid">
+              <thead><tr><th>Work order</th><th>Stage</th><th>Date</th><th className="num">Input</th><th className="num">Good</th><th className="num">Reject</th><th className="num">Rework</th><th className="num">Hours</th><th>Unit</th><th /></tr></thead>
+              <tbody>{quickRows.map((row, index) => (
+                <tr key={index}>
+                  <td><select value={row.work_order_id} onChange={(event) => void quickWorkOrder(index, event.target.value)}><option value="">Select…</option>{orders.map((order) => <option key={order.id} value={order.id}>{order.work_order_number} · {order.description}</option>)}</select></td>
+                  <td><select value={row.stage_id} onChange={(event) => updateQuickRow(index, { stage_id: event.target.value })}><option value="">No stage</option>{row.stages.map((stage) => <option key={stage.id} value={stage.id}>{stage.name}</option>)}</select></td>
+                  <td><input type="date" value={row.production_date} onChange={(event) => updateQuickRow(index, { production_date: event.target.value })} /></td>
+                  <td><input inputMode="decimal" value={row.input_quantity} onChange={(event) => updateQuickRow(index, { input_quantity: event.target.value })} /></td>
+                  <td><input inputMode="decimal" value={row.good_quantity} onChange={(event) => updateQuickRow(index, { good_quantity: event.target.value })} /></td>
+                  <td><input inputMode="decimal" value={row.reject_quantity} onChange={(event) => updateQuickRow(index, { reject_quantity: event.target.value })} /></td>
+                  <td><input inputMode="decimal" value={row.rework_quantity} onChange={(event) => updateQuickRow(index, { rework_quantity: event.target.value })} /></td>
+                  <td><input inputMode="decimal" value={row.hours_worked} onChange={(event) => updateQuickRow(index, { hours_worked: event.target.value })} /></td>
+                  <td><select value={row.unit} onChange={(event) => updateQuickRow(index, { unit: event.target.value })}><option value="pcs">Pieces</option><option value="kg">Kilograms</option><option value="rolls">Rolls</option></select></td>
+                  <td><button type="button" className="link small" onClick={() => setQuickRows((rows) => rows.filter((_, i) => i !== index))}>Remove</button></td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+            <div className="form-actions">
+              <button type="button" className="btn btn-ghost" onClick={() => setQuickRows((rows) => [...rows, emptyQuickRow()])}>Add row</button>
+              <button type="button" className="btn btn-primary" onClick={() => void submitQuickGrid()} disabled={saving}>{saving ? "Saving…" : "Save rows"}</button>
+            </div>
+          </div>
+        </div>
+      ), document.body)}
+
       {showEntryDrawer && createPortal((
         <div className="modal-overlay" onClick={() => setShowEntryDrawer(false)}>
           <div className="modal-card" role="dialog" aria-modal="true" aria-label="Record production" onClick={(event) => event.stopPropagation()}>

@@ -1,9 +1,15 @@
 import { FormEvent, useEffect, useState } from "react";
 import { ApiError, GoodsReceipt, Material, Me, PurchaseOrder, PurchaseRequisition, Supplier, SupplierBill, SupplierHistory, SupplierPayment, Warehouse, opsApi, procurementApi } from "./api";
 import { addDaysISO, formatDate, formatMoney, humanize, statusTone, todayISO } from "./format";
+import { ReorderSuggestions } from "./ReorderSuggestions";
+import { PurchaseReturns } from "./PurchaseReturns";
+import { PurchaseApprovals } from "./PurchaseApprovals";
+import { LandedCosts } from "./LandedCosts";
+import { RFQs } from "./RFQs";
+import { SubcontractBills } from "./SubcontractBills";
 
 type Props = { me: Me };
-type Tab = "suppliers" | "orders" | "receipts" | "requisitions" | "bills";
+type Tab = "suppliers" | "orders" | "receipts" | "requisitions" | "bills" | "reorder" | "returns" | "approvals" | "rfqs" | "subcontract";
 
 export function Procurement({ me }: Props) {
   const [tab, setTab] = useState<Tab>("suppliers");
@@ -28,6 +34,7 @@ export function Procurement({ me }: Props) {
   const [showBill, setShowBill] = useState(false);
   const [showPayment, setShowPayment] = useState(false);
   const [showRequisition, setShowRequisition] = useState(false);
+  const [landedGRN, setLandedGRN] = useState<GoodsReceipt | null>(null);
   const [requisitionSupplier, setRequisitionSupplier] = useState("");
   const [requisitionForm, setRequisitionForm] = useState({ requested_by: "", department: "", required_date: addDaysISO(14), material_id: "", quantity: "1", estimated_unit_rate: "" });
 
@@ -231,6 +238,11 @@ export function Procurement({ me }: Props) {
           <button className={tab === "receipts" ? "active" : ""} onClick={() => setTab("receipts")}>Goods receipts</button>
           <button className={tab === "requisitions" ? "active" : ""} onClick={() => setTab("requisitions")}>Requisitions</button>
           <button className={tab === "bills" ? "active" : ""} onClick={() => setTab("bills")}>Bills & payments</button>
+          <button className={tab === "reorder" ? "active" : ""} onClick={() => setTab("reorder")}>Reorder</button>
+          <button className={tab === "returns" ? "active" : ""} onClick={() => setTab("returns")}>Returns & debit notes</button>
+          <button className={tab === "approvals" ? "active" : ""} onClick={() => setTab("approvals")}>Approvals</button>
+          <button className={tab === "rfqs" ? "active" : ""} onClick={() => setTab("rfqs")}>RFQs & quotes</button>
+          <button className={tab === "subcontract" ? "active" : ""} onClick={() => setTab("subcontract")}>Subcontract</button>
         </div>
         {tab === "suppliers" && <button className="btn btn-primary" onClick={() => setShowSupplier((v) => !v)}>{showSupplier ? "Close" : "New supplier"}</button>}
         {tab === "orders" && canCreatePO && <button className="btn btn-primary" onClick={() => setShowOrder((v) => !v)}>{showOrder ? "Close" : "New purchase order"}</button>}
@@ -242,6 +254,13 @@ export function Procurement({ me }: Props) {
 
       {error && <div className="alert alert-error" role="alert">{error}</div>}
       {notice && <div className="alert alert-success">{notice}</div>}
+
+      {tab === "reorder" && <ReorderSuggestions me={me} suppliers={suppliers} onGenerated={() => void load()} />}
+      {tab === "approvals" && <PurchaseApprovals me={me} orders={orders} onChanged={() => void load()} />}
+      {tab === "rfqs" && <RFQs me={me} suppliers={suppliers} materials={materials} onChanged={() => void load()} />}
+      {tab === "subcontract" && <SubcontractBills me={me} />}
+      {tab === "returns" && <PurchaseReturns me={me} suppliers={suppliers} materials={materials}
+        warehouses={warehouses} receipts={receipts} bills={bills} onChanged={() => void load()} />}
 
       {tab === "suppliers" && showSupplier && (
         <section className="card">
@@ -447,6 +466,8 @@ export function Procurement({ me }: Props) {
         </>
       )}
 
+      {landedGRN && <LandedCosts me={me} grnID={landedGRN.id} grnNumber={landedGRN.grn_number} onClose={() => setLandedGRN(null)} />}
+
       {tab === "receipts" && (
         <section className="card">
           <div className="card-head"><div><h3>Goods receipts</h3><p className="muted">{receipts.length} receipt{receipts.length === 1 ? "" : "s"}</p></div></div>
@@ -455,6 +476,7 @@ export function Procurement({ me }: Props) {
               <tbody>{receipts.map((r) => <tr key={r.id}><td className="mono">{r.grn_number}</td><td className="mono">{r.po_number}</td><td>{r.supplier_name}</td><td>{formatDate(r.received_date)}</td><td><span className={`badge ${statusTone(r.status)}`}>{humanize(r.status)}</span></td><td className="row-actions">
                 {r.status === "draft" && <button className="btn btn-ghost btn-sm" onClick={() => void receiptAction(r, "inspect")}>Inspect</button>}
                 {(r.status === "draft" || r.status === "inspected") && <button className="btn btn-primary btn-sm" onClick={() => void receiptAction(r, "post")}>Post</button>}
+                {r.status === "posted" && <button className="link small" onClick={() => setLandedGRN(r)}>Landed cost</button>}
               </td></tr>)}</tbody>
             </table></div>
           )}

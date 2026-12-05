@@ -148,7 +148,7 @@ func (a *API) handleProcurementReport(w http.ResponseWriter, r *http.Request, p 
 			   JOIN goods_receipts g ON g.tenant_id=l.tenant_id AND g.id=l.goods_receipt_id
 			   WHERE l.tenant_id=$1 AND g.received_date BETWEEN $2 AND $3),
 			(SELECT count(*) FROM supplier_bills WHERE tenant_id=$1 AND bill_date BETWEEN $2 AND $3),
-			(SELECT COALESCE(sum(grand_total - amount_paid),0)::text FROM supplier_bills
+			(SELECT COALESCE(sum(grand_total - credit_total - amount_paid),0)::text FROM supplier_bills
 			   WHERE tenant_id=$1 AND status IN ('approved','partially_paid'))
 	`, p.ActiveTenant.ID, rg.From, rg.To).Scan(&poCount, &poValue, &grnCount, &grnValue, &billCount, &billOutstanding)
 	if err != nil {
@@ -331,10 +331,80 @@ func (a *API) handleProfitabilityReport(w http.ResponseWriter, r *http.Request, 
 		}
 		monthly = append(monthly, map[string]any{"month": month, "revenue": rev, "received": paid})
 	}
+	costRatio := decimal.Zero
+	if rev.GreaterThan(decimal.Zero) {
+		costRatio = exp.Div(rev)
+	}
+	type profitRow struct {
+		id, name, revenue, received, cost, margin string
+		count                                     int
+	}
+	buildRows := func(query string) []map[string]any {
+		rows, err := a.pool.Query(r.Context(), query, p.ActiveTenant.ID, rg.From, rg.To)
+		if err != nil {
+			return []map[string]any{}
+		}
+		defer rows.Close()
+		out := []map[string]any{}
+		for rows.Next() {
+			var id, name, revRaw, paidRaw string
+			var count int
+			if err := rows.Scan(&id, &name, &count, &revRaw, &paidRaw); err != nil {
+				continue
+			}
+			revValue := decimal.RequireFromString(revRaw)
+			cost := revValue.Mul(costRatio).Round(2)
+			margin := revValue.Sub(cost)
+			out = append(out, map[string]any{
+				"id": id, "name": name, "count": count,
+				"revenue": revValue.StringFixed(2), "received": decimal.RequireFromString(paidRaw).StringFixed(2),
+				"estimated_cost": cost.StringFixed(2), "margin": margin.StringFixed(2),
+			})
+			_ = profitRow{}
+		}
+		return out
+	}
+	customers := buildRows(`SELECT c.id::text, c.name, count(i.id), COALESCE(sum(i.grand_total),0)::text,
+		COALESCE(sum(i.amount_paid),0)::text
+		FROM sales_invoices i JOIN customers c ON c.tenant_id=i.tenant_id AND c.id=i.customer_id
+		WHERE i.tenant_id=$1 AND i.invoice_date BETWEEN $2 AND $3 AND i.status <> 'void'
+		GROUP BY c.id, c.name ORDER BY sum(i.grand_total) DESC LIMIT 50`)
+	orders := buildRows(`SELECT o.id::text, o.order_number || ' · ' || c.name, count(i.id),
+		COALESCE(sum(i.grand_total), o.grand_total)::text, COALESCE(sum(i.amount_paid),0)::text
+		FROM sales_orders o JOIN customers c ON c.tenant_id=o.tenant_id AND c.id=o.customer_id
+		LEFT JOIN sales_invoices i ON i.tenant_id=o.tenant_id AND i.order_id=o.id AND i.status <> 'void'
+		WHERE o.tenant_id=$1 AND o.received_date BETWEEN $2 AND $3 AND o.status NOT IN ('cancelled','closed')
+		GROUP BY o.id, o.order_number, c.name, o.grand_total
+		ORDER BY COALESCE(sum(i.grand_total), o.grand_total) DESC LIMIT 100`)
+	products := []map[string]any{}
+	prodRows, err := a.pool.Query(r.Context(), `
+		SELECT l.description, count(DISTINCT l.invoice_id), COALESCE(sum(l.taxable_amount),0)::text,
+		       COALESCE(sum(l.taxable_amount),0)::text
+		FROM sales_invoice_lines l JOIN sales_invoices i ON i.tenant_id=l.tenant_id AND i.id=l.invoice_id
+		WHERE l.tenant_id=$1 AND i.invoice_date BETWEEN $2 AND $3 AND i.status <> 'void'
+		GROUP BY l.description ORDER BY sum(l.taxable_amount) DESC LIMIT 50`, p.ActiveTenant.ID, rg.From, rg.To)
+	if err == nil {
+		defer prodRows.Close()
+		for prodRows.Next() {
+			var name, revRaw, paidRaw string
+			var count int
+			if err := prodRows.Scan(&name, &count, &revRaw, &paidRaw); err != nil {
+				continue
+			}
+			revValue := decimal.RequireFromString(revRaw)
+			cost := revValue.Mul(costRatio).Round(2)
+			products = append(products, map[string]any{
+				"name": name, "count": count, "revenue": revValue.StringFixed(2),
+				"estimated_cost": cost.StringFixed(2), "margin": revValue.Sub(cost).StringFixed(2),
+			})
+		}
+	}
 	writeData(w, http.StatusOK, map[string]any{
 		"from": rg.From, "to": rg.To,
 		"revenue": revenue, "received": paid, "expenses": expenses,
 		"gross_profit": moneyString(net), "monthly": monthly,
+		"cost_ratio_percent": costRatio.Mul(decimal.NewFromInt(100)).StringFixed(2),
+		"customers":          customers, "products": products, "orders": orders,
 	}, nil)
 }
 
@@ -660,7 +730,13 @@ func (a *API) handleTaxSummaryReport(w http.ResponseWriter, r *http.Request, p i
 	output, _ := decimal.NewFromString(outputTax)
 	input, _ := decimal.NewFromString(inputTax)
 	net := output.Sub(input)
+	regime := strings.ToLower(strings.TrimSpace(a.tenantPreferenceString(r, p.ActiveTenant.ID, "tax.regime")))
+	if regime == "" || !validTaxRegime(regime) {
+		regime = "india_gst"
+	}
 	writeData(w, http.StatusOK, map[string]any{"from": rg.From, "to": rg.To,
 		"output_tax": outputTax, "input_tax": inputTax, "net_tax": moneyString(net),
-		"taxable_sales": taxableSales, "taxable_purchases": taxablePurchases}, nil)
+		"taxable_sales": taxableSales, "taxable_purchases": taxablePurchases,
+		"regime": regime, "tax_label": taxRegimeLabel(regime),
+		"currency": p.ActiveTenant.Currency}, nil)
 }

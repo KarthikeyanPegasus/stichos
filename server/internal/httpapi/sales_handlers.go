@@ -16,6 +16,7 @@ import (
 	"github.com/sewio/sewio/internal/audit"
 	"github.com/sewio/sewio/internal/database"
 	"github.com/sewio/sewio/internal/identity"
+	"github.com/sewio/sewio/internal/metering"
 	"github.com/sewio/sewio/internal/numbering"
 )
 
@@ -26,6 +27,8 @@ type orderLine struct {
 	Unit              string `json:"unit"`
 	UnitRate          string `json:"unit_rate"`
 	TaxRate           string `json:"tax_rate"`
+	DiscountPercent   string `json:"discount_percent"`
+	DiscountAmount    string `json:"discount_amount"`
 	LineSubtotal      string `json:"line_subtotal"`
 	TaxAmount         string `json:"tax_amount"`
 	LineTotal         string `json:"line_total"`
@@ -53,9 +56,25 @@ type salesOrder struct {
 	YarnBagCount          *int            `json:"yarn_bag_count,omitempty"`
 	ErrorRate             *string         `json:"error_rate,omitempty"`
 	RollWeight            *string         `json:"roll_weight,omitempty"`
+	SalesRepID            *string         `json:"sales_rep_user_id,omitempty"`
+	SalesRepName          *string         `json:"sales_rep_name,omitempty"`
+	Territory             *string         `json:"territory,omitempty"`
+	CustomerPONumber      *string         `json:"customer_po_number,omitempty"`
+	DeliveryAddress       *string         `json:"delivery_address,omitempty"`
+	ShippingTerms         *string         `json:"shipping_terms,omitempty"`
 	Notes                 *string         `json:"notes,omitempty"`
 	Specification         json.RawMessage `json:"specification"`
 	SpecificationSnapshot json.RawMessage `json:"specification_snapshot"`
+	DiscountTotal         string          `json:"discount_total"`
+	OrderDiscountPercent  string          `json:"order_discount_percent"`
+	SchemeCode            *string         `json:"scheme_code,omitempty"`
+	SchemeDiscount        string          `json:"scheme_discount"`
+	FreightTotal          string          `json:"freight_total"`
+	RoundingMode          string          `json:"rounding_mode"`
+	RoundOff              string          `json:"round_off"`
+	ApprovalStatus        string          `json:"approval_status"`
+	CreditHold            bool            `json:"credit_hold"`
+	ApprovalNotes         *string         `json:"approval_notes,omitempty"`
 	Revision              int             `json:"revision"`
 	Version               int             `json:"version"`
 	CreatedAt             time.Time       `json:"created_at"`
@@ -70,9 +89,15 @@ const orderSelect = `
 	       o.subtotal::text, o.tax_total::text, o.grand_total::text,
 	       o.gsm::text, o.loop_length, o.texture, o.mill_name, o.yarn_thickness_counts,
 	       o.yarn_bag_count, o.error_rate::text, o.roll_weight::text,
+	       o.sales_rep_user_id::text, rep.display_name, o.territory,
+	       o.customer_po_number, o.delivery_address, o.shipping_terms,
+	       o.discount_total::text, o.order_discount_percent::text, o.scheme_code,
+	       o.scheme_discount::text, o.freight_total::text, o.rounding_mode, o.round_off::text,
+	       o.approval_status, o.credit_hold, o.approval_notes,
 	       o.notes, o.specification, o.specification_snapshot, o.revision, o.version, o.created_at, o.updated_at
 	FROM sales_orders o
-	JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id`
+	JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id
+	LEFT JOIN users rep ON rep.id = o.sales_rep_user_id`
 
 func scanOrder(row rowScanner) (salesOrder, error) {
 	var o salesOrder
@@ -81,6 +106,11 @@ func scanOrder(row rowScanner) (salesOrder, error) {
 		&o.Subtotal, &o.TaxTotal, &o.GrandTotal,
 		&o.GSM, &o.LoopLength, &o.Texture, &o.MillName, &o.YarnThicknessCounts,
 		&o.YarnBagCount, &o.ErrorRate, &o.RollWeight,
+		&o.SalesRepID, &o.SalesRepName, &o.Territory,
+		&o.CustomerPONumber, &o.DeliveryAddress, &o.ShippingTerms,
+		&o.DiscountTotal, &o.OrderDiscountPercent, &o.SchemeCode,
+		&o.SchemeDiscount, &o.FreightTotal, &o.RoundingMode, &o.RoundOff,
+		&o.ApprovalStatus, &o.CreditHold, &o.ApprovalNotes,
 		&o.Notes, &o.Specification, &o.SpecificationSnapshot,
 		&o.Revision, &o.Version, &o.CreatedAt, &o.UpdatedAt)
 	return o, err
@@ -89,6 +119,7 @@ func scanOrder(row rowScanner) (salesOrder, error) {
 func (a *API) loadOrderLines(ctx context.Context, tenantID, orderID string) ([]orderLine, error) {
 	rows, err := a.pool.Query(ctx, `
 		SELECT ol.id, ol.description, ol.quantity::text, ol.unit, ol.unit_rate::text, ol.tax_rate::text,
+		       ol.discount_percent::text, ol.discount_amount::text,
 		       ol.line_subtotal::text, ol.tax_amount::text, ol.line_total::text,
 		       COALESCE((
 		           SELECT sum(dl.quantity)
@@ -107,6 +138,7 @@ func (a *API) loadOrderLines(ctx context.Context, tenantID, orderID string) ([]o
 	for rows.Next() {
 		var l orderLine
 		if err := rows.Scan(&l.ID, &l.Description, &l.Quantity, &l.Unit, &l.UnitRate, &l.TaxRate,
+			&l.DiscountPercent, &l.DiscountAmount,
 			&l.LineSubtotal, &l.TaxAmount, &l.LineTotal, &l.DeliveredQuantity); err != nil {
 			return nil, err
 		}
@@ -126,11 +158,12 @@ func (a *API) loadOrder(ctx context.Context, tenantID, id string) (salesOrder, e
 }
 
 type orderLineInput struct {
-	Description string `json:"description"`
-	Quantity    string `json:"quantity"`
-	Unit        string `json:"unit"`
-	UnitRate    string `json:"unit_rate"`
-	TaxRate     string `json:"tax_rate"`
+	Description     string `json:"description"`
+	Quantity        string `json:"quantity"`
+	Unit            string `json:"unit"`
+	UnitRate        string `json:"unit_rate"`
+	TaxRate         string `json:"tax_rate"`
+	DiscountPercent string `json:"discount_percent"`
 }
 
 type orderCreateRequest struct {
@@ -148,11 +181,24 @@ type orderCreateRequest struct {
 	YarnBagCount         string           `json:"yarn_bag_count"`
 	ErrorRate            string           `json:"error_rate"`
 	RollWeight           string           `json:"roll_weight"`
+	SalesRepUserID       string           `json:"sales_rep_user_id"`
+	Territory            string           `json:"territory"`
+	CustomerPONumber     string           `json:"customer_po_number"`
+	DeliveryAddress      string           `json:"delivery_address"`
+	ShippingTerms        string           `json:"shipping_terms"`
+	OrderDiscountPercent string           `json:"order_discount_percent"`
+	SchemeCode           string           `json:"scheme_code"`
+	FreightAmount        string           `json:"freight_amount"`
+	RoundingMode         string           `json:"rounding_mode"`
 	Lines                []orderLineInput `json:"lines"`
 }
 
 func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "orders.create") {
+		return
+	}
+	if err := a.checkUsageEntitlement(r.Context(), p.ActiveTenant.ID, metering.OrdersMonthly, 1); err != nil {
+		a.fail(w, r, err)
 		return
 	}
 	var req orderCreateRequest
@@ -225,6 +271,9 @@ func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identi
 		{"yarn_thickness_counts", req.YarnThicknessCounts, 60},
 		{"loop_length", req.LoopLength, 200},
 		{"texture", req.Texture, 200},
+		{"customer_po_number", req.CustomerPONumber, 80},
+		{"shipping_terms", req.ShippingTerms, 160},
+		{"delivery_address", req.DeliveryAddress, 500},
 	} {
 		if len(strings.TrimSpace(field.value)) > field.limit {
 			a.fail(w, r, invalid(field.name, "TOO_LONG", "Value is too long."))
@@ -233,6 +282,20 @@ func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identi
 	}
 
 	tenantID := p.ActiveTenant.ID
+	if strings.TrimSpace(req.SalesRepUserID) != "" {
+		if _, err := uuid.Parse(req.SalesRepUserID); err != nil {
+			a.fail(w, r, invalid("sales_rep_user_id", "INVALID", "Select a valid sales representative."))
+			return
+		}
+		var member bool
+		if err := a.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM tenant_memberships
+			WHERE tenant_id=$1 AND user_id=$2 AND status='active')`,
+			tenantID, req.SalesRepUserID).Scan(&member); err != nil || !member {
+			a.fail(w, r, invalid("sales_rep_user_id", "NOT_FOUND", "The sales representative is not an active workspace member."))
+			return
+		}
+	}
 	var customerName string
 	if err := a.pool.QueryRow(r.Context(), `
 		SELECT name FROM customers WHERE tenant_id = $1 AND id = $2 AND status = 'active'`,
@@ -246,17 +309,19 @@ func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identi
 	}
 
 	type computedLine struct {
-		input    orderLineInput
-		qty      decimal.Decimal
-		rate     decimal.Decimal
-		taxRate  decimal.Decimal
-		subtotal decimal.Decimal
-		tax      decimal.Decimal
-		total    decimal.Decimal
+		input       orderLineInput
+		qty         decimal.Decimal
+		rate        decimal.Decimal
+		taxRate     decimal.Decimal
+		discountPct decimal.Decimal
+		gross       decimal.Decimal
+		discount    decimal.Decimal
+		taxable     decimal.Decimal
+		tax         decimal.Decimal
+		total       decimal.Decimal
 	}
 	lines := make([]computedLine, 0, len(req.Lines))
-	subtotal := decimal.Zero
-	taxTotal := decimal.Zero
+	pricingLines := make([]pricingLine, 0, len(req.Lines))
 	for _, in := range req.Lines {
 		in.Description = strings.TrimSpace(in.Description)
 		if in.Description == "" || len(in.Description) > 500 {
@@ -289,14 +354,108 @@ func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identi
 			taxRate = decimal.Zero
 			in.TaxRate = "0"
 		}
-		lineSubtotal := qty.Mul(rate)
-		tax := lineSubtotal.Mul(taxRate).Div(decimal.NewFromInt(100))
-		total := lineSubtotal.Add(tax)
-		subtotal = subtotal.Add(lineSubtotal)
-		taxTotal = taxTotal.Add(tax)
-		lines = append(lines, computedLine{input: in, qty: qty, rate: rate, taxRate: taxRate, subtotal: lineSubtotal, tax: tax, total: total})
+		discountPct := decimal.Zero
+		if strings.TrimSpace(in.DiscountPercent) != "" {
+			discountPct, err = parseDecimal(in.DiscountPercent, "discount_percent", decimal.Zero, decimal.NewFromInt(100), true)
+			if err != nil {
+				a.fail(w, r, err)
+				return
+			}
+		}
+		gross := qty.Mul(rate)
+		discount := gross.Mul(discountPct).Div(decimal.NewFromInt(100))
+		taxable := gross.Sub(discount)
+		tax := taxable.Mul(taxRate).Div(decimal.NewFromInt(100))
+		total := taxable.Add(tax)
+		pricingLines = append(pricingLines, pricingLine{Gross: gross, Discount: discount, Taxable: taxable, Tax: tax})
+		lines = append(lines, computedLine{input: in, qty: qty, rate: rate, taxRate: taxRate,
+			discountPct: discountPct, gross: gross, discount: discount, taxable: taxable, tax: tax, total: total})
 	}
-	grandTotal := subtotal.Add(taxTotal)
+	orderDiscountPct := decimal.Zero
+	if strings.TrimSpace(req.OrderDiscountPercent) != "" {
+		var err error
+		orderDiscountPct, err = parseDecimal(req.OrderDiscountPercent, "order_discount_percent", decimal.Zero, decimal.NewFromInt(100), true)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+	}
+	freight := decimal.Zero
+	if strings.TrimSpace(req.FreightAmount) != "" {
+		var err error
+		freight, err = parseDecimal(req.FreightAmount, "freight_amount", decimal.Zero, decimal.NewFromInt(1_000_000_000_000), true)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+	}
+	roundingMode := strings.ToLower(strings.TrimSpace(req.RoundingMode))
+	if roundingMode == "" {
+		roundingMode = "none"
+	}
+	scheme, err := a.resolveDiscountScheme(r, tenantID, req.SchemeCode)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	totals, err := computePricing(pricingLines, orderDiscountPct, scheme, freight, roundingMode)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	subtotal := totals.Subtotal
+	taxTotal := totals.TaxTotal
+	grandTotal := totals.GrandTotal
+	approvalStatus := "approved"
+	creditHold := false
+	var approvalRule bool
+	_ = a.pool.QueryRow(r.Context(), `
+		SELECT EXISTS(SELECT 1 FROM order_approval_rules
+		WHERE tenant_id=$1 AND active AND min_amount <= $2
+		  AND (max_amount IS NULL OR max_amount >= $2))`, tenantID, grandTotal.StringFixed(4)).Scan(&approvalRule)
+	if approvalRule {
+		approvalStatus = "pending"
+	}
+	var creditLimitRaw, exposureRaw string
+	_ = a.pool.QueryRow(r.Context(), `
+		SELECT COALESCE(c.credit_limit,0)::text,
+		       COALESCE((SELECT sum(i.grand_total + i.debit_total - i.credit_total - i.amount_paid)
+		         FROM sales_invoices i WHERE i.tenant_id=c.tenant_id AND i.customer_id=c.id
+		           AND i.status IN ('issued','partially_paid')),0)::text
+		FROM customers c WHERE c.tenant_id=$1 AND c.id=$2`, tenantID, req.CustomerID).Scan(&creditLimitRaw, &exposureRaw)
+	if decimal.RequireFromString(creditLimitRaw).GreaterThan(decimal.Zero) &&
+		decimal.RequireFromString(exposureRaw).Add(grandTotal).GreaterThan(decimal.RequireFromString(creditLimitRaw)) {
+		creditHold = true
+		approvalStatus = "pending"
+	}
+	warnings := []string{}
+	if strings.TrimSpace(req.CustomerPONumber) != "" {
+		var existing string
+		err := a.pool.QueryRow(r.Context(), `
+			SELECT order_number FROM sales_orders
+			WHERE tenant_id = $1 AND customer_id = $2 AND customer_po_number IS NOT NULL
+			  AND lower(customer_po_number) = lower($3) AND status <> 'cancelled'
+			LIMIT 1`, tenantID, req.CustomerID, strings.TrimSpace(req.CustomerPONumber)).Scan(&existing)
+		if err == nil {
+			warnings = append(warnings, "Customer PO "+strings.TrimSpace(req.CustomerPONumber)+" is already used on "+existing+".")
+		}
+	}
+	if len(req.Lines) > 0 {
+		var existing string
+		err := a.pool.QueryRow(r.Context(), `
+			SELECT o.order_number
+			FROM sales_orders o
+			JOIN sales_order_lines l ON l.tenant_id = o.tenant_id AND l.order_id = o.id
+			WHERE o.tenant_id = $1 AND o.customer_id = $2
+			  AND o.promised_delivery_date = $3
+			  AND lower(l.description) = lower($4)
+			  AND o.status NOT IN ('cancelled','closed')
+			LIMIT 1`, tenantID, req.CustomerID, promised,
+			strings.TrimSpace(req.Lines[0].Description)).Scan(&existing)
+		if err == nil {
+			warnings = append(warnings, "A similar order already exists for this customer on the same date: "+existing+".")
+		}
+	}
 	specification := req.Specification
 	if len(specification) == 0 {
 		specification = []byte("{}")
@@ -313,16 +472,26 @@ func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identi
 			INSERT INTO sales_orders
 				(tenant_id, order_number, customer_id, received_date, promised_delivery_date,
 				 status, priority, currency, subtotal, tax_total, grand_total,
+				 discount_total, order_discount_percent, scheme_code, scheme_discount,
+				 freight_total, rounding_mode, round_off,
 				 gsm, loop_length, texture, mill_name, yarn_thickness_counts, yarn_bag_count,
-				 error_rate, roll_weight, notes,
-				 specification, specification_snapshot, created_by, updated_by)
-			VALUES ($1,$2,$3,$4,$5,'confirmed',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$20::jsonb,$21,$21)
+				 error_rate, roll_weight, sales_rep_user_id, territory,
+				 customer_po_number, delivery_address, shipping_terms, notes,
+				 specification, specification_snapshot, approval_status, credit_hold, created_by, updated_by)
+			VALUES ($1,$2,$3,$4,$5,'confirmed',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
+			        $21,$22,$23,$24,$25,NULLIF($26,'')::uuid,$27,$28,$29,$30,$31,$32::jsonb,$32::jsonb,$33,$34,$35,$35)
 			RETURNING id`,
 			tenantID, number, req.CustomerID, received, promised, req.Priority,
 			p.ActiveTenant.Currency, subtotal.StringFixed(4), taxTotal.StringFixed(4),
-			grandTotal.StringFixed(4), gsm, nullIfEmpty(req.LoopLength), nullIfEmpty(req.Texture),
+			grandTotal.StringFixed(4), totals.DiscountTotal.StringFixed(4), orderDiscountPct.StringFixed(4),
+			nullIfEmpty(strings.ToUpper(schemeCode(req.SchemeCode))), totals.SchemeDiscount.StringFixed(4),
+			freight.StringFixed(4), roundingMode, totals.RoundOff.StringFixed(4),
+			gsm, nullIfEmpty(req.LoopLength), nullIfEmpty(req.Texture),
 			nullIfEmpty(req.MillName), nullIfEmpty(req.YarnThicknessCounts), yarnBagCount,
-			errorRate, rollWeight, nullIfEmpty(req.Notes), string(specification), p.User.ID,
+			errorRate, rollWeight, req.SalesRepUserID, nullIfEmpty(req.Territory),
+			nullIfEmpty(req.CustomerPONumber), nullIfEmpty(req.DeliveryAddress),
+			nullIfEmpty(req.ShippingTerms), nullIfEmpty(req.Notes), string(specification),
+			approvalStatus, creditHold, p.User.ID,
 		).Scan(&orderID); err != nil {
 			return err
 		}
@@ -330,10 +499,11 @@ func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identi
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO sales_order_lines
 					(tenant_id, order_id, description, quantity, unit, unit_rate, tax_rate,
-					 line_subtotal, tax_amount, line_total, sort_order)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+					 discount_percent, discount_amount, line_subtotal, tax_amount, line_total, sort_order)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
 				tenantID, orderID, l.input.Description, l.qty.String(), l.input.Unit,
-				l.rate.String(), l.taxRate.String(), l.subtotal.StringFixed(4),
+				l.rate.String(), l.taxRate.String(), l.discountPct.StringFixed(4),
+				l.discount.StringFixed(4), l.gross.StringFixed(4),
 				l.tax.StringFixed(4), l.total.StringFixed(4), i,
 			); err != nil {
 				return err
@@ -366,7 +536,11 @@ func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identi
 		a.fail(w, r, err)
 		return
 	}
-	writeData(w, http.StatusCreated, order, nil)
+	var meta map[string]any
+	if len(warnings) > 0 {
+		meta = map[string]any{"warnings": warnings}
+	}
+	writeData(w, http.StatusCreated, order, meta)
 }
 
 func (a *API) handleListOrders(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -610,6 +784,8 @@ type calendarEvent struct {
 	Amount       string `json:"amount"`
 	DeliveryID   string `json:"delivery_id,omitempty"`
 	Overdue      bool   `json:"overdue"`
+	Source       string `json:"source,omitempty"`
+	Description  string `json:"description,omitempty"`
 }
 
 func (a *API) handleCalendarEvents(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -700,6 +876,25 @@ func (a *API) handleCalendarEvents(w http.ResponseWriter, r *http.Request, p ide
 			OrderID: orderID, OrderNumber: orderNumber, CustomerName: customer,
 			Status: status, Priority: priority, DeliveryID: id,
 		})
+	}
+	localRows, err := a.pool.Query(r.Context(), `
+		SELECT id, title, description, event_date::text, source
+		FROM calendar_local_events
+		WHERE tenant_id=$1 AND event_date BETWEEN $2 AND $3
+		ORDER BY event_date`, tenantID, from, to)
+	if err == nil {
+		defer localRows.Close()
+		for localRows.Next() {
+			var id, title, description, date, source string
+			if err := localRows.Scan(&id, &title, &description, &date, &source); err != nil {
+				a.fail(w, r, err)
+				return
+			}
+			events = append(events, calendarEvent{
+				ID: "calendar-" + id, Type: "calendar", Date: date, Title: title,
+				Status: source, Source: source, Description: description,
+			})
+		}
 	}
 	if events == nil {
 		events = []calendarEvent{}

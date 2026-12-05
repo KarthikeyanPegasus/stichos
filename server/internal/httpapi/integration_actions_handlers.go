@@ -84,6 +84,20 @@ func (a *API) handleTestIntegration(w http.ResponseWriter, r *http.Request, p id
 				return
 			}
 		}
+	case "accounting":
+		if provider == "zoho_books" {
+			if err := integrations.TestZohoBooks(r.Context(), config); err != nil {
+				a.markIntegrationCheck(r.Context(), p.ActiveTenant.ID, category, provider, "error: "+err.Error())
+				a.fail(w, r, invalid("integration", "CONNECTION_FAILED", err.Error()))
+				return
+			}
+		} else if provider == "quickbooks" {
+			if err := integrations.TestQuickBooks(r.Context(), config); err != nil {
+				a.markIntegrationCheck(r.Context(), p.ActiveTenant.ID, category, provider, "error: "+err.Error())
+				a.fail(w, r, invalid("integration", "CONNECTION_FAILED", err.Error()))
+				return
+			}
+		}
 	case "notification":
 		if provider == "webhook" {
 			url, _ := config["url"].(string)
@@ -285,11 +299,13 @@ func (a *API) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	orderID := paymentOrderIDFromPayload(provider, body)
 	var tenantID, attemptID string
+	var subscriptionCheckoutID, subscriptionInvoiceID, invoiceID *string
 	if orderID != "" {
 		_ = a.pool.QueryRow(r.Context(), `
-			SELECT id, tenant_id FROM payment_attempts
+			SELECT id, tenant_id, subscription_checkout_id, subscription_invoice_id::text, invoice_id::text
+			FROM payment_attempts
 			WHERE provider=$1 AND provider_order_id=$2 ORDER BY created_at DESC LIMIT 1`,
-			provider, orderID).Scan(&attemptID, &tenantID)
+			provider, orderID).Scan(&attemptID, &tenantID, &subscriptionCheckoutID, &subscriptionInvoiceID, &invoiceID)
 	}
 	if tenantID == "" {
 		http.Error(w, "unknown payment", http.StatusNotFound)
@@ -317,6 +333,24 @@ func (a *API) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 	_, _ = a.pool.Exec(r.Context(), `
 		UPDATE payment_attempts SET status=$3, raw=raw || $4::jsonb, updated_at=now() WHERE id=$1 AND tenant_id=$2`,
 		attemptID, tenantID, attemptStatus, map[string]any{"webhook_event": eventType, "provider_status": status})
+	if attemptStatus == "paid" && subscriptionCheckoutID != nil {
+		if err := a.activateSubscriptionCheckout(r.Context(), tenantID, *subscriptionCheckoutID, orderID); err != nil {
+			http.Error(w, "subscription activation failed", http.StatusInternalServerError)
+			return
+		}
+	}
+	if attemptStatus == "paid" && subscriptionInvoiceID != nil {
+		if err := a.billing.MarkInvoicePaid(r.Context(), tenantID, *subscriptionInvoiceID); err != nil {
+			http.Error(w, "subscription invoice settlement failed", http.StatusInternalServerError)
+			return
+		}
+	}
+	if attemptStatus == "paid" && invoiceID != nil {
+		if err := a.settleInvoicePayment(r.Context(), tenantID, attemptID, *invoiceID, provider, orderID); err != nil {
+			http.Error(w, "invoice receipt allocation failed", http.StatusInternalServerError)
+			return
+		}
+	}
 	writeData(w, http.StatusOK, map[string]string{"status": "processed"}, nil)
 }
 

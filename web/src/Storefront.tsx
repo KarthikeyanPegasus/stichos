@@ -18,19 +18,32 @@ type CartLine = { product: PublicStorefrontProduct; quantity: number };
 
 export function Storefront({ slug }: Props) {
   const [store, setStore] = useState<PublicStorefront | null>(null);
+  const [language, setLanguage] = useState("");
+  const [currency, setCurrency] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [cart, setCart] = useState<Record<string, number>>({});
-  const [form, setForm] = useState({ name: "", company: "", email: "", phone: "", requested_date: "", notes: "" });
+  const [form, setForm] = useState({
+    name: "", company: "", email: "", phone: "", requested_date: "", notes: "",
+    customer_po_number: "", delivery_address: "", shipping_terms: "",
+  });
   const [placing, setPlacing] = useState(false);
   const [placed, setPlaced] = useState<StorefrontOrderResult | null>(null);
   const [account, setAccount] = useState<CustomerAccount | null>(null);
-  const [portalOpen, setPortalOpen] = useState(false);
+  const [authLink] = useState<{ reset?: string; invite?: string }>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return { reset: params.get("reset_token") ?? undefined, invite: params.get("invite_token") ?? undefined };
+  });
+  const [portalOpen, setPortalOpen] = useState(Boolean(authLink.reset || authLink.invite));
+  const [depositBusy, setDepositBusy] = useState(false);
+  const [catalogueQuery, setCatalogueQuery] = useState("");
+  const [catalogueCategory, setCatalogueCategory] = useState("all");
+  const [catalogueSort, setCatalogueSort] = useState<"name" | "price-low" | "price-high">("name");
 
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slug]);
+  }, [slug, language, currency]);
 
   useEffect(() => {
     if (!account) return;
@@ -47,7 +60,9 @@ export function Storefront({ slug }: Props) {
     setLoading(true);
     setError(null);
     try {
-      const result = await storefrontApi.public(slug);
+      const result = await storefrontApi.public(slug, language, currency);
+      if (!language) setLanguage(result.data.language);
+      if (!currency) setCurrency(result.data.currency);
       setStore(result.data);
       document.title = `${result.data.business_name} · Order online`;
       storefrontApi.account(slug)
@@ -101,6 +116,22 @@ export function Storefront({ slug }: Props) {
   const minOrder = Number(settings.min_order_value) || 0;
   const belowMinimum = minOrder > 0 && grandTotal > 0 && grandTotal < minOrder;
   const canOrder = settings.ordering_enabled && store.products.length > 0;
+  const categories = [...new Set(store.products.map((product) => product.category).filter(Boolean))] as string[];
+  const visibleProducts = store.products
+    .filter((product) => {
+      const term = catalogueQuery.trim().toLowerCase();
+      const matchesQuery = !term ||
+        product.name.toLowerCase().includes(term) ||
+        product.sku.toLowerCase().includes(term) ||
+        (product.category ?? "").toLowerCase().includes(term);
+      const matchesCategory = catalogueCategory === "all" || product.category === catalogueCategory;
+      return matchesQuery && matchesCategory;
+    })
+    .sort((a, b) => {
+      if (catalogueSort === "price-low") return Number(a.price) - Number(b.price);
+      if (catalogueSort === "price-high") return Number(b.price) - Number(a.price);
+      return a.name.localeCompare(b.name);
+    });
 
   function add(product: PublicStorefrontProduct) {
     setCart((current) => ({ ...current, [product.id]: (current[product.id] ?? 0) + 1 }));
@@ -133,6 +164,10 @@ export function Storefront({ slug }: Props) {
         lines: lines.map((line) => ({ product_id: line.product.id, quantity: String(line.quantity) })),
         notes: form.notes.trim(),
         requested_date: form.requested_date,
+        customer_po_number: form.customer_po_number.trim(),
+        delivery_address: form.delivery_address.trim(),
+        shipping_terms: form.shipping_terms.trim(),
+        currency: store?.currency,
       });
       setPlaced(result.data);
       setCart({});
@@ -149,12 +184,27 @@ export function Storefront({ slug }: Props) {
     }
   }
 
+  async function payDeposit(orderID: string) {
+    setDepositBusy(true);
+    setError(null);
+    try {
+      const result = await storefrontApi.depositLink(slug, orderID);
+      window.open(result.data.checkout_url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not create the deposit link.");
+    } finally {
+      setDepositBusy(false);
+    }
+  }
+
   if (portalOpen) {
     return (
       <div className="sf-shell" style={theme}>
         <CustomerPortal
           store={store}
           account={account}
+          initialResetToken={authLink.reset}
+          initialInviteToken={authLink.invite}
           onAccountChange={setAccount}
           onClose={() => setPortalOpen(false)}
         />
@@ -178,9 +228,14 @@ export function Storefront({ slug }: Props) {
             <div><dt>Status</dt><dd>Awaiting confirmation</dd></div>
           </dl>
           <div className="sf-success-actions">
-            <button type="button" className="sf-button" onClick={() => { setPlaced(null); setForm({ name: "", company: "", email: "", phone: "", requested_date: "", notes: "" }); }}>
+            <button type="button" className="sf-button" onClick={() => { setPlaced(null); setForm({ name: "", company: "", email: "", phone: "", requested_date: "", notes: "", customer_po_number: "", delivery_address: "", shipping_terms: "" }); }}>
               Place another order
             </button>
+            {account && store.settings.deposit_percent > 0 && (
+              <button type="button" className="sf-button" disabled={depositBusy} onClick={() => void payDeposit(placed.id)}>
+                {depositBusy ? "Opening…" : `Pay ${store.settings.deposit_percent}% deposit`}
+              </button>
+            )}
             {account && (
               <button type="button" className="sf-button sf-button-ghost" onClick={() => { setPlaced(null); setPortalOpen(true); }}>
                 View my orders
@@ -194,6 +249,7 @@ export function Storefront({ slug }: Props) {
 
   return (
     <div className="sf-shell" style={theme}>
+      <a className="skip-link" href="#sf-main">Skip to content</a>
       <header className="sf-header">
         <div className="sf-brand">
           {store.logo_url ? (
@@ -218,6 +274,7 @@ export function Storefront({ slug }: Props) {
         </div>
       </header>
 
+      <main id="sf-main" tabIndex={-1}>
       <section className={`sf-hero${store.hero_url ? " has-image" : " has-art"}`}>
         <div className="sf-hero-copy">
           <span className="sf-eyebrow">Order online</span>
@@ -228,6 +285,16 @@ export function Storefront({ slug }: Props) {
             <span>{store.products.length} product{store.products.length === 1 ? "" : "s"}</span>
             {settings.lead_time_days > 0 && <span>Typical lead time {settings.lead_time_days} days</span>}
             {minOrder > 0 && <span>Minimum order {formatMoney(minOrder, store.currency)}</span>}
+            <label className="sf-locale"><span>{store.translations.language ?? "Language"}</span>
+              <select value={language} onChange={(event) => setLanguage(event.target.value)}>
+                {store.languages.map((code) => <option key={code} value={code}>{code === "en" ? "English" : code === "hi" ? "हिन्दी" : code === "ta" ? "தமிழ்" : "ગુજરાતી"}</option>)}
+              </select>
+            </label>
+            <label className="sf-locale"><span>{store.translations.currency ?? "Currency"}</span>
+              <select value={currency} onChange={(event) => setCurrency(event.target.value)}>
+                {[{ code: store.base_currency, symbol: "" }, ...store.currencies.filter((item) => item.code !== store.base_currency)].map((item) => <option key={item.code} value={item.code}>{item.code}</option>)}
+              </select>
+            </label>
           </div>
         </div>
         {store.hero_url ? (
@@ -248,7 +315,7 @@ export function Storefront({ slug }: Props) {
         )}
       </section>
 
-      {error && <div className="sf-alert" role="alert">{error}</div>}
+      {error && <div className="sf-alert" role="alert" aria-live="assertive">{error}</div>}
 
       <div className="sf-layout">
         <section className="sf-catalogue" aria-label="Catalogue">
@@ -258,24 +325,70 @@ export function Storefront({ slug }: Props) {
               <h2>Choose your fabrics</h2>
             </div>
             <span className="sf-catalogue-count">
-              {store.products.length} product{store.products.length === 1 ? "" : "s"} · per-unit pricing
+              {visibleProducts.length} of {store.products.length} product{store.products.length === 1 ? "" : "s"}
             </span>
           </div>
+
+          {store.products.length > 0 && (
+            <div className="sf-catalogue-tools">
+              <label className="sf-catalogue-search">
+                <span aria-hidden="true">⌕</span>
+                <input
+                  value={catalogueQuery}
+                  onChange={(event) => setCatalogueQuery(event.target.value)}
+                  placeholder="Search fabrics, SKU or category"
+                  aria-label="Search catalogue"
+                />
+              </label>
+              {categories.length > 0 && (
+                <div className="sf-category-chips" role="group" aria-label="Filter by category">
+                  <button type="button" className={catalogueCategory === "all" ? "active" : ""} onClick={() => setCatalogueCategory("all")}>All</button>
+                  {categories.map((category) => (
+                    <button
+                      type="button"
+                      key={category}
+                      className={catalogueCategory === category ? "active" : ""}
+                      onClick={() => setCatalogueCategory(category)}
+                    >
+                      {category}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <select value={catalogueSort} onChange={(event) => setCatalogueSort(event.target.value as typeof catalogueSort)} aria-label="Sort catalogue">
+                <option value="name">Sort: Name</option>
+                <option value="price-low">Price: low to high</option>
+                <option value="price-high">Price: high to low</option>
+              </select>
+            </div>
+          )}
 
           {store.products.length === 0 ? (
             <div className="sf-empty-card">
               <h2>No products published yet</h2>
               <p>{store.business_name} has not added products to this order page. Contact the team to order directly.</p>
             </div>
+          ) : visibleProducts.length === 0 ? (
+            <div className="sf-empty-card">
+              <h2>No fabrics match</h2>
+              <p>Try a different search or category.</p>
+              <button type="button" className="sf-button sf-button-ghost" onClick={() => { setCatalogueQuery(""); setCatalogueCategory("all"); }}>Clear filters</button>
+            </div>
           ) : (
             <div className="sf-product-grid">
-              {store.products.map((product, index) => {
+              {visibleProducts.map((product, index) => {
                 const quantity = cart[product.id] ?? 0;
                 const gsm = gsmFromName(product.name);
+                const leadDays = product.lead_time_days ?? settings.lead_time_days;
+                const inStock = product.stock_status !== "out_of_stock";
                 return (
                   <article className={`sf-product ${quantity > 0 ? "is-selected" : ""}`} key={product.id}>
                     <div className={`sf-product-art shade-${(index % 4) + 1}`}>
-                      <span className="sf-product-weave" aria-hidden="true" />
+                      {product.image_url ? (
+                        <img className="sf-product-image" src={product.image_url} alt={product.name} loading="lazy" />
+                      ) : (
+                        <span className="sf-product-weave" aria-hidden="true" />
+                      )}
                       <span className="sf-product-gsm">{gsm || product.sku}</span>
                       <span className="sf-product-index">0{index + 1}</span>
                     </div>
@@ -286,6 +399,11 @@ export function Storefront({ slug }: Props) {
                       </div>
                       {product.description && <p>{product.description}</p>}
                       <div className="sf-product-tags">
+                        <span className={`sf-stock sf-stock-${product.stock_status}`}>
+                          {product.stock_status === "in_stock" ? "In stock" : product.stock_status === "out_of_stock" ? "Out of stock" : "Made to order"}
+                        </span>
+                        {leadDays > 0 && product.stock_status !== "in_stock" && <span>{leadDays}-day lead</span>}
+                        {product.category && <span>{product.category}</span>}
                         <span>per {product.unit}</span>
                         {Number(product.tax_rate) > 0 && <span>+{Number(product.tax_rate)}% tax</span>}
                       </div>
@@ -296,7 +414,9 @@ export function Storefront({ slug }: Props) {
                         <span>per {product.unit}</span>
                       </div>
                       <div className="sf-product-action">
-                        {quantity === 0 ? (
+                        {!inStock ? (
+                          <button type="button" className="sf-button" disabled>Out of stock</button>
+                        ) : quantity === 0 ? (
                           <button type="button" className="sf-button" onClick={() => add(product)} disabled={!canOrder}>
                             Add
                           </button>
@@ -388,6 +508,9 @@ export function Storefront({ slug }: Props) {
                     <label>Email<input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} placeholder="you@company.com" /></label>
                     <label>Phone<input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} placeholder="Optional" /></label>
                     <label>Required by<input type="date" min={todayISO()} value={form.requested_date} onChange={(event) => setForm({ ...form, requested_date: event.target.value })} /></label>
+                    <label>Customer PO<input value={form.customer_po_number} onChange={(event) => setForm({ ...form, customer_po_number: event.target.value })} placeholder="Your PO reference" /></label>
+                    <label>Delivery address<textarea rows={2} value={form.delivery_address} onChange={(event) => setForm({ ...form, delivery_address: event.target.value })} placeholder="Where the goods should go" /></label>
+                    <label>Shipping terms<input value={form.shipping_terms} onChange={(event) => setForm({ ...form, shipping_terms: event.target.value })} placeholder="Optional" /></label>
                     <label>Notes<textarea rows={3} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Shade, packing or delivery notes" /></label>
                   </div>
 
@@ -438,6 +561,7 @@ export function Storefront({ slug }: Props) {
         </section>
       )}
 
+      </main>
       <footer className="sf-powered-footer">
         <div className="sf-powered-inner">
           <div className="sf-powered-top">

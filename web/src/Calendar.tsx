@@ -1,4 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
+import { PageLoading, PageError } from "./PageState";
 import { createPortal } from "react-dom";
 import { ApiError, CalendarEvent, Me, salesApi } from "./api";
 import { formatDate, formatMoney, humanize, iso, monthBounds, statusTone } from "./format";
@@ -120,7 +121,7 @@ export function Calendar({ me, onNavigate }: Props) {
         </div>
       </section>
 
-      {error && <div className="alert alert-error" role="alert">{error}</div>}
+      {error && <PageError message={error} />}
       {notice && <div className="alert alert-success">{notice}</div>}
 
       <section className="calendar-legend">
@@ -131,7 +132,7 @@ export function Calendar({ me, onNavigate }: Props) {
       </section>
 
       {loading ? (
-        <p className="muted">Loading calendar…</p>
+        <PageLoading label="Loading calendar…" />
       ) : view === "month" ? (
         <section className="card calendar-card">
           <div className="calendar-weekdays">
@@ -163,7 +164,7 @@ export function Calendar({ me, onNavigate }: Props) {
                           selectEvent(event);
                         }}
                       >
-                        {event.type === "order_received" ? "In" : event.type === "delivery_due" ? "Due" : "Del"} · {event.order_number}
+                        {event.type === "order_received" ? "In" : event.type === "delivery_due" ? "Due" : event.type === "calendar" ? "Cal" : "Del"} · {event.type === "calendar" ? event.title : event.order_number}
                       </span>
                     ))}
                     {dayEvents.length > 3 && <span className="muted small">+{dayEvents.length - 3} more</span>}
@@ -242,7 +243,7 @@ export function Calendar({ me, onNavigate }: Props) {
             <div className="sheet-body">
               <div className="drawer-detail">
                 <dt>Date</dt><dd>{formatDate(selectedEvent.date)}</dd>
-                <dt>Type</dt><dd>{selectedEvent.type === "order_received" ? "Order received" : selectedEvent.type === "delivery_due" ? "Promised delivery" : "Planned delivery"}</dd>
+                <dt>Type</dt><dd>{selectedEvent.type === "order_received" ? "Order received" : selectedEvent.type === "delivery_due" ? "Promised delivery" : selectedEvent.type === "calendar" ? `Calendar event · ${selectedEvent.source?.replace("_calendar", "") ?? "local"}` : "Planned delivery"}</dd>
                 <dt>Amount</dt><dd>{formatMoney(selectedEvent.amount)}</dd>
                 <dt>Status</dt><dd><span className={`badge ${selectedEvent.overdue ? "badge-danger" : statusTone(selectedEvent.status)}`}>{selectedEvent.overdue ? "Overdue" : humanize(selectedEvent.status)}</span></dd>
               </div>
@@ -267,7 +268,7 @@ export function Calendar({ me, onNavigate }: Props) {
                   </div>
                 </form>
               )}
-              {selectedEvent.type !== "delivery_due" && (
+              {selectedEvent.type !== "delivery_due" && selectedEvent.type !== "calendar" && (
                 <div className="form-actions">
                   <button className="btn btn-ghost" onClick={() => onNavigate("orders")}>Open orders</button>
                 </div>

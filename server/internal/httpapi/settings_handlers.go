@@ -355,7 +355,7 @@ func (a *API) handleListScheduledExports(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	rows, err := a.pool.Query(r.Context(), `
-		SELECT id, dataset, format, frequency, next_run_at, last_run_at, active, created_at
+		SELECT id, dataset, format, frequency, COALESCE(email::text,''), next_run_at, last_run_at, active, created_at
 		FROM scheduled_exports WHERE tenant_id=$1 ORDER BY created_at DESC`, p.ActiveTenant.ID)
 	if err != nil {
 		a.fail(w, r, err)
@@ -364,16 +364,16 @@ func (a *API) handleListScheduledExports(w http.ResponseWriter, r *http.Request,
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, dataset, format, frequency string
+		var id, dataset, format, frequency, email string
 		var nextRun, created time.Time
 		var lastRun *time.Time
 		var active bool
-		if err := rows.Scan(&id, &dataset, &format, &frequency, &nextRun, &lastRun, &active, &created); err != nil {
+		if err := rows.Scan(&id, &dataset, &format, &frequency, &email, &nextRun, &lastRun, &active, &created); err != nil {
 			a.fail(w, r, err)
 			return
 		}
 		out = append(out, map[string]any{"id": id, "dataset": dataset, "format": format,
-			"frequency": frequency, "next_run_at": nextRun, "last_run_at": lastRun,
+			"frequency": frequency, "email": email, "next_run_at": nextRun, "last_run_at": lastRun,
 			"active": active, "created_at": created})
 	}
 	writeData(w, http.StatusOK, out, nil)
@@ -387,6 +387,7 @@ func (a *API) handleCreateScheduledExport(w http.ResponseWriter, r *http.Request
 		Dataset   string `json:"dataset"`
 		Format    string `json:"format"`
 		Frequency string `json:"frequency"`
+		Email     string `json:"email"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		a.fail(w, r, err)
@@ -401,6 +402,11 @@ func (a *API) handleCreateScheduledExport(w http.ResponseWriter, r *http.Request
 	}
 	if req.Format != "csv" && req.Format != "xlsx" {
 		a.fail(w, r, invalid("format", "INVALID", "Format must be csv or xlsx."))
+		return
+	}
+	req.Email = strings.TrimSpace(req.Email)
+	if req.Email != "" && !strings.Contains(req.Email, "@") {
+		a.fail(w, r, invalid("email", "INVALID_FORMAT", "Enter a valid email address."))
 		return
 	}
 	if req.Frequency == "" {
@@ -420,10 +426,10 @@ func (a *API) handleCreateScheduledExport(w http.ResponseWriter, r *http.Request
 	}
 	var id string
 	err := a.pool.QueryRow(r.Context(), `
-		INSERT INTO scheduled_exports (tenant_id, dataset, format, frequency, next_run_at, created_by)
-		VALUES ($1,$2,$3,$4,now()+$5::interval,$6) RETURNING id`,
+		INSERT INTO scheduled_exports (tenant_id, dataset, format, frequency, next_run_at, created_by, email)
+		VALUES ($1,$2,$3,$4,now()+$5::interval,$6,NULLIF($7,'')::citext) RETURNING id`,
 		p.ActiveTenant.ID, req.Dataset, req.Format, req.Frequency,
-		fmt.Sprintf("%d seconds", int(interval.Seconds())), p.User.ID).Scan(&id)
+		fmt.Sprintf("%d seconds", int(interval.Seconds())), p.User.ID, req.Email).Scan(&id)
 	if err != nil {
 		a.fail(w, r, err)
 		return
@@ -451,4 +457,136 @@ func (a *API) handleDeleteScheduledExport(w http.ResponseWriter, r *http.Request
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) handleListSubscriptionInvoices(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.view") {
+		return
+	}
+	rows, err := a.pool.Query(r.Context(), `
+		SELECT id, invoice_number, invoice_date::text, description, period_start::text, period_end::text,
+		       subtotal::text, tax_total::text, total::text, currency, status, paid_at::text, retry_count,
+		       last_attempt_at::text, next_retry_at::text, COALESCE(tax_rate,0)::text,
+		       COALESCE(cgst_total,0)::text, COALESCE(sgst_total,0)::text, COALESCE(igst_total,0)::text,
+		       place_of_supply, COALESCE(supply_type,'intra'), emailed_to::text, emailed_at::text, email_status
+		FROM subscription_invoices
+		WHERE tenant_id = $1 ORDER BY invoice_date DESC, created_at DESC LIMIT 100`, p.ActiveTenant.ID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	defer rows.Close()
+	type invoice struct {
+		ID            string  `json:"id"`
+		InvoiceNumber string  `json:"invoice_number"`
+		InvoiceDate   string  `json:"invoice_date"`
+		Description   string  `json:"description"`
+		PeriodStart   *string `json:"period_start,omitempty"`
+		PeriodEnd     *string `json:"period_end,omitempty"`
+		Subtotal      string  `json:"subtotal"`
+		TaxTotal      string  `json:"tax_total"`
+		Total         string  `json:"total"`
+		Currency      string  `json:"currency"`
+		Status        string  `json:"status"`
+		PaidAt        *string `json:"paid_at,omitempty"`
+		RetryCount    int     `json:"retry_count"`
+		LastAttemptAt *string `json:"last_attempt_at,omitempty"`
+		NextRetryAt   *string `json:"next_retry_at,omitempty"`
+		TaxRate       string  `json:"tax_rate"`
+		CGSTTotal     string  `json:"cgst_total"`
+		SGSTTotal     string  `json:"sgst_total"`
+		IGSTTotal     string  `json:"igst_total"`
+		PlaceOfSupply *string `json:"place_of_supply,omitempty"`
+		SupplyType    string  `json:"supply_type"`
+		EmailedTo     *string `json:"emailed_to,omitempty"`
+		EmailedAt     *string `json:"emailed_at,omitempty"`
+		EmailStatus   *string `json:"email_status,omitempty"`
+	}
+	out := []invoice{}
+	for rows.Next() {
+		var item invoice
+		if err := rows.Scan(&item.ID, &item.InvoiceNumber, &item.InvoiceDate, &item.Description,
+			&item.PeriodStart, &item.PeriodEnd, &item.Subtotal, &item.TaxTotal, &item.Total,
+			&item.Currency, &item.Status, &item.PaidAt, &item.RetryCount, &item.LastAttemptAt,
+			&item.NextRetryAt, &item.TaxRate, &item.CGSTTotal, &item.SGSTTotal, &item.IGSTTotal,
+			&item.PlaceOfSupply, &item.SupplyType, &item.EmailedTo, &item.EmailedAt, &item.EmailStatus); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, out, nil)
+}
+
+func (a *API) handleSubscriptionCancel(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.manage") {
+		return
+	}
+	var req struct {
+		AtPeriodEnd bool `json:"at_period_end"`
+	}
+	_ = decodeOptionalJSON(w, r, &req)
+	if !req.AtPeriodEnd {
+		req.AtPeriodEnd = true
+	}
+	var subID string
+	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(), `
+			UPDATE subscriptions SET cancel_at_period_end = true, updated_at = now()
+			WHERE tenant_id = $1 AND status IN ('active','past_due','trial')
+			  AND id = (SELECT id FROM subscriptions WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1)
+			RETURNING id`, p.ActiveTenant.ID).Scan(&subID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO subscription_events (tenant_id, subscription_id, event_type, payload)
+			VALUES ($1,$2,'cancellation_scheduled','{}'::jsonb)`, p.ActiveTenant.ID, subID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.Context(), `
+			INSERT INTO outbox_events (tenant_id, event_key, aggregate_type, aggregate_id, payload)
+			VALUES ($1,'subscription.cancellation_scheduled','subscription',$2,'{}'::jsonb)`,
+			p.ActiveTenant.ID, subID)
+		return err
+	})
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, map[string]string{"status": "cancellation_scheduled"}, nil)
+}
+
+func (a *API) handleSubscriptionResume(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.manage") {
+		return
+	}
+	var subID string
+	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(), `
+			UPDATE subscriptions SET cancel_at_period_end = false, updated_at = now()
+			WHERE tenant_id = $1
+			  AND id = (SELECT id FROM subscriptions WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1)
+			RETURNING id`, p.ActiveTenant.ID).Scan(&subID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO subscription_events (tenant_id, subscription_id, event_type, payload)
+			VALUES ($1,$2,'cancellation_reversed','{}'::jsonb)`, p.ActiveTenant.ID, subID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.Context(), `
+			INSERT INTO outbox_events (tenant_id, event_key, aggregate_type, aggregate_id, payload)
+			VALUES ($1,'subscription.cancellation_reversed','subscription',$2,'{}'::jsonb)`,
+			p.ActiveTenant.ID, subID)
+		return err
+	})
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, map[string]string{"status": "active"}, nil)
 }

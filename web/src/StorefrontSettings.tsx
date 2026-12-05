@@ -36,10 +36,14 @@ const emptySettings: Settings = {
   corner_radius: 14,
   min_order_value: "0",
   lead_time_days: 7,
+  deposit_percent: 0,
   sections: [],
   logo_attachment_id: "",
   hero_attachment_id: "",
   gallery: [],
+  default_language: "en",
+  languages: ["en", "hi", "ta", "gu"],
+  currencies: [{ code: "INR", rate: "1", symbol: "₹" }],
 };
 
 export function StorefrontSettings({ me }: Props) {
@@ -399,6 +403,9 @@ export function StorefrontSettings({ me }: Props) {
               </label>
               <label>Lead time (days)
                 <input type="number" min={0} max={365} value={settings.lead_time_days} disabled={!canManage} onChange={(event) => patch({ lead_time_days: Number(event.target.value) })} />
+              </label>
+              <label>Deposit at checkout (%)
+                <input type="number" min={0} max={100} value={settings.deposit_percent} disabled={!canManage} onChange={(event) => patch({ deposit_percent: Number(event.target.value) })} />
               </label>
             </div>
             <p className="muted small">

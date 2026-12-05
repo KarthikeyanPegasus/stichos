@@ -16,11 +16,12 @@ import (
 )
 
 type orderChangeLine struct {
-	Description string `json:"description"`
-	Quantity    string `json:"quantity"`
-	Unit        string `json:"unit"`
-	UnitRate    string `json:"unit_rate"`
-	TaxRate     string `json:"tax_rate"`
+	Description     string `json:"description"`
+	Quantity        string `json:"quantity"`
+	Unit            string `json:"unit"`
+	UnitRate        string `json:"unit_rate"`
+	TaxRate         string `json:"tax_rate"`
+	DiscountPercent string `json:"discount_percent"`
 }
 
 type orderChangeRequest struct {
@@ -101,7 +102,8 @@ func (a *API) handleReviseOrder(w http.ResponseWriter, r *http.Request, p identi
 		req.Lines = make([]orderChangeLine, len(before.Lines))
 		for i, line := range before.Lines {
 			req.Lines[i] = orderChangeLine{Description: line.Description, Quantity: line.Quantity,
-				Unit: line.Unit, UnitRate: line.UnitRate, TaxRate: line.TaxRate}
+				Unit: line.Unit, UnitRate: line.UnitRate, TaxRate: line.TaxRate,
+				DiscountPercent: line.DiscountPercent}
 		}
 	}
 	if len(req.Lines) > 100 {
@@ -109,16 +111,19 @@ func (a *API) handleReviseOrder(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 	type computed struct {
-		line   orderChangeLine
-		qty    decimal.Decimal
-		rate   decimal.Decimal
-		tax    decimal.Decimal
-		net    decimal.Decimal
-		taxAmt decimal.Decimal
-		total  decimal.Decimal
+		line        orderChangeLine
+		qty         decimal.Decimal
+		rate        decimal.Decimal
+		tax         decimal.Decimal
+		discountPct decimal.Decimal
+		gross       decimal.Decimal
+		discount    decimal.Decimal
+		net         decimal.Decimal
+		taxAmt      decimal.Decimal
+		total       decimal.Decimal
 	}
 	var lines []computed
-	subtotal, taxTotal := decimal.Zero, decimal.Zero
+	var pricingLines []pricingLine
 	for _, in := range req.Lines {
 		description := strings.TrimSpace(in.Description)
 		if description == "" {
@@ -143,19 +148,48 @@ func (a *API) handleReviseOrder(w http.ResponseWriter, r *http.Request, p identi
 				return
 			}
 		}
-		net := qty.Mul(rate)
+		discountPct := decimal.Zero
+		if strings.TrimSpace(in.DiscountPercent) != "" {
+			discountPct, err = parseDecimal(in.DiscountPercent, "discount_percent", decimal.Zero, decimal.NewFromInt(100), true)
+			if err != nil {
+				a.fail(w, r, err)
+				return
+			}
+		}
+		gross := qty.Mul(rate)
+		discount := gross.Mul(discountPct).Div(decimal.NewFromInt(100))
+		net := gross.Sub(discount)
 		taxAmt := net.Mul(taxRate).Div(decimal.NewFromInt(100))
 		unit := strings.TrimSpace(in.Unit)
 		if unit == "" {
 			unit = "pcs"
 		}
 		in.Unit = unit
-		lines = append(lines, computed{line: in, qty: qty, rate: rate, tax: taxRate, net: net,
+		pricingLines = append(pricingLines, pricingLine{Gross: gross, Discount: discount, Taxable: net, Tax: taxAmt})
+		lines = append(lines, computed{line: in, qty: qty, rate: rate, tax: taxRate,
+			discountPct: discountPct, gross: gross, discount: discount, net: net,
 			taxAmt: taxAmt, total: net.Add(taxAmt)})
-		subtotal = subtotal.Add(net)
-		taxTotal = taxTotal.Add(taxAmt)
 	}
-	grandTotal := subtotal.Add(taxTotal)
+	orderDiscountPct := decimal.RequireFromString(before.OrderDiscountPercent)
+	freight := decimal.RequireFromString(before.FreightTotal)
+	roundingMode := before.RoundingMode
+	schemeCode := ""
+	if before.SchemeCode != nil {
+		schemeCode = *before.SchemeCode
+	}
+	scheme, err := a.resolveDiscountScheme(r, tenantID, schemeCode)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	totals, err := computePricing(pricingLines, orderDiscountPct, scheme, freight, roundingMode)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	subtotal := totals.Subtotal
+	taxTotal := totals.TaxTotal
+	grandTotal := totals.GrandTotal
 
 	impact := map[string]int{"reservations": 0, "work_orders": 0, "deliveries": 0, "invoices": 0}
 	var revision int
@@ -186,11 +220,14 @@ func (a *API) handleReviseOrder(w http.ResponseWriter, r *http.Request, p identi
 		if _, err := tx.Exec(r.Context(), `
 			UPDATE sales_orders SET customer_id=$3, promised_delivery_date=$4,
 			       notes=CASE WHEN $5='' THEN notes ELSE $5 END,
-			       subtotal=$6, tax_total=$7, grand_total=$8,
+			       subtotal=$6, tax_total=$7, grand_total=$8, discount_total=$10,
+			       scheme_discount=$11, round_off=$12,
 			       revision=revision+1, version=version+1, updated_by=$9
 			WHERE tenant_id=$1 AND id=$2`,
 			tenantID, id, customerID, promised, strings.TrimSpace(req.Notes),
-			subtotal.StringFixed(4), taxTotal.StringFixed(4), grandTotal.StringFixed(4), p.User.ID); err != nil {
+			subtotal.StringFixed(4), taxTotal.StringFixed(4), grandTotal.StringFixed(4), p.User.ID,
+			totals.DiscountTotal.StringFixed(4), totals.SchemeDiscount.StringFixed(4),
+			totals.RoundOff.StringFixed(4)); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(r.Context(), `DELETE FROM sales_order_lines WHERE tenant_id=$1 AND order_id=$2`, tenantID, id); err != nil {
@@ -200,10 +237,11 @@ func (a *API) handleReviseOrder(w http.ResponseWriter, r *http.Request, p identi
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO sales_order_lines
 					(tenant_id, order_id, description, quantity, unit, unit_rate, tax_rate,
-					 line_subtotal, tax_amount, line_total, sort_order)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+					 discount_percent, discount_amount, line_subtotal, tax_amount, line_total, sort_order)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
 				tenantID, id, line.line.Description, line.qty.String(), line.line.Unit,
-				line.rate.StringFixed(4), line.tax.String(), line.net.StringFixed(4),
+				line.rate.StringFixed(4), line.tax.String(), line.discountPct.StringFixed(4),
+				line.discount.StringFixed(4), line.gross.StringFixed(4),
 				line.taxAmt.StringFixed(4), line.total.StringFixed(4), i); err != nil {
 				return err
 			}

@@ -731,6 +731,45 @@ func (a *API) handleStockCountAction(w http.ResponseWriter, r *http.Request, p i
 	}
 
 	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		if next == "submitted" {
+			var variance, thresholdRaw string
+			if err := tx.QueryRow(r.Context(), `
+				SELECT COALESCE(SUM(ABS(l.counted_quantity - l.expected_quantity) * m.standard_cost),0)::text
+				FROM stock_count_lines l
+				JOIN materials m ON m.tenant_id=l.tenant_id AND m.id=l.material_id
+				WHERE l.tenant_id=$1 AND l.count_id=$2`, tenantID, id).Scan(&variance); err != nil {
+				return err
+			}
+			threshold := a.varianceThreshold(r.Context(), tenantID)
+			varianceValue := decimal.RequireFromString(variance)
+			if _, err := tx.Exec(r.Context(), `
+				UPDATE stock_counts SET variance_value=$3 WHERE tenant_id=$1 AND id=$2`,
+				tenantID, id, varianceValue.StringFixed(4)); err != nil {
+				return err
+			}
+			if varianceValue.GreaterThan(threshold) {
+				if _, err := tx.Exec(r.Context(), `
+					INSERT INTO stock_count_approvals (tenant_id, count_id, status, variance_value, threshold, requested_by)
+					VALUES ($1,$2,'pending',$3,$4,$5)
+					ON CONFLICT (count_id) DO NOTHING`,
+					tenantID, id, varianceValue.StringFixed(4), threshold.StringFixed(4), p.User.ID); err != nil {
+					return err
+				}
+			}
+			_ = thresholdRaw
+		}
+		if next == "approved" {
+			var approvalStatus string
+			err := tx.QueryRow(r.Context(), `
+				SELECT status FROM stock_count_approvals WHERE tenant_id=$1 AND count_id=$2`,
+				tenantID, id).Scan(&approvalStatus)
+			if err == nil && approvalStatus != "approved" {
+				return invalid("approval", "VARIANCE_APPROVAL_REQUIRED", "Approve or reject the count variance first.")
+			}
+			if err != nil && err != pgx.ErrNoRows {
+				return err
+			}
+		}
 		if next == "posted" {
 			rows, err := tx.Query(r.Context(), `
 				SELECT material_id, counted_quantity, expected_quantity FROM stock_count_lines

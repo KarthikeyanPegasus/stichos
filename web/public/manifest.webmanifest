@@ -1,0 +1,19 @@
+{
+  "name": "Sewio — garment operations",
+  "short_name": "Sewio",
+  "description": "Orders, production, inventory and billing for garment and textile businesses.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f5f5f7",
+  "theme_color": "#111214",
+  "icons": [
+    { "src": "/pwa-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/pwa-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Floor portal", "short_name": "Floor", "url": "/worker" },
+    { "name": "Orders", "short_name": "Orders", "url": "/admin" }
+  ]
+}

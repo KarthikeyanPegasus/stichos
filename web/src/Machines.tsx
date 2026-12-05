@@ -1,11 +1,12 @@
 import { FormEvent, useEffect, useState } from "react";
 import { ApiError, Machine, MaintenanceDue, MaintenanceSchedule, Me, peopleApi } from "./api";
+import { MachineTelemetry } from "./MachineTelemetry";
 import { addDaysISO, formatDate, humanize, statusTone, todayISO } from "./format";
 
 type Props = { me: Me };
 
 export function Machines({ me }: Props) {
-  const [tab, setTab] = useState<"machines" | "maintenance">("machines");
+  const [tab, setTab] = useState<"machines" | "telemetry" | "maintenance">("machines");
   const [machines, setMachines] = useState<Machine[]>([]);
   const [schedules, setSchedules] = useState<MaintenanceSchedule[]>([]);
   const [due, setDue] = useState<MaintenanceDue[]>([]);
@@ -79,6 +80,7 @@ export function Machines({ me }: Props) {
       <section className="page-toolbar">
         <div className="segmented">
           <button className={tab === "machines" ? "active" : ""} onClick={() => setTab("machines")}>Machines</button>
+          <button className={tab === "telemetry" ? "active" : ""} onClick={() => setTab("telemetry")}>Telemetry</button>
           <button className={tab === "maintenance" ? "active" : ""} onClick={() => setTab("maintenance")}>Maintenance</button>
         </div>
         {tab === "machines" && canCreate && <button className="btn btn-primary" onClick={() => setShowForm((v) => !v)}>{showForm ? "Close" : "New machine"}</button>}
@@ -103,6 +105,8 @@ export function Machines({ me }: Props) {
           </form>
         </section>
       )}
+
+      {tab === "telemetry" && <MachineTelemetry me={me} />}
 
       {tab === "machines" && (
         <>

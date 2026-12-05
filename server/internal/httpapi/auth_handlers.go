@@ -7,8 +7,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sewio/sewio/internal/audit"
 	"github.com/sewio/sewio/internal/auth"
 	"github.com/sewio/sewio/internal/identity"
+	"github.com/sewio/sewio/internal/partners"
 )
 
 const (
@@ -95,6 +97,7 @@ type registerRequest struct {
 	Password     string `json:"password"`
 	DisplayName  string `json:"display_name"`
 	BusinessName string `json:"business_name"`
+	ReferralCode string `json:"referral_code"`
 }
 
 func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -115,6 +118,20 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, invalid("password", "REQUIRED", "Password is required."))
 		return
 	}
+	req.ReferralCode = strings.ToUpper(strings.TrimSpace(req.ReferralCode))
+	if req.ReferralCode != "" {
+		var exists bool
+		if err := a.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM partners WHERE upper(code)=$1 AND status='active')`,
+			req.ReferralCode).Scan(&exists); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		if !exists {
+			a.fail(w, r, invalid("referral_code", "NOT_FOUND", "Referral code is invalid or inactive."))
+			return
+		}
+	}
 
 	token, principal, err := a.identity.Register(r.Context(), identity.RegisterInput{
 		Email:        req.Email,
@@ -123,8 +140,16 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 		BusinessName: req.BusinessName,
 	}, r.UserAgent(), hashIP(clientIP(r)))
 	if err != nil {
+		_ = audit.Record(r.Context(), a.pool, audit.Entry{
+			Action: "auth.login_failed", EntityType: "auth",
+			IPHash:   hashIP(clientIP(r)),
+			Metadata: map[string]any{"email_hash": hashIP(strings.ToLower(req.Email)), "source": "staff"},
+		})
 		a.fail(w, r, err)
 		return
+	}
+	if req.ReferralCode != "" {
+		_ = partners.Attribute(r.Context(), a.pool, principal.ActiveTenant.ID, req.ReferralCode)
 	}
 	a.setSessionCookie(w, r, token, principal.ExpiresAt)
 	response := newAuthResponse(token, principal)
@@ -160,6 +185,11 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Email: req.Email, Password: req.Password, MFA: req.MFA,
 	}, r.UserAgent(), hashIP(clientIP(r)))
 	if err != nil {
+		_ = audit.Record(r.Context(), a.pool, audit.Entry{
+			Action: "auth.login_failed", EntityType: "auth",
+			IPHash:   hashIP(clientIP(r)),
+			Metadata: map[string]any{"email_hash": hashIP(strings.ToLower(req.Email)), "source": "staff"},
+		})
 		a.fail(w, r, err)
 		return
 	}
@@ -217,7 +247,7 @@ func (a *API) handleRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handleMe(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	writeData(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"user":           p.User,
 		"active_tenant":  p.ActiveTenant,
 		"membership":     p.Membership,
@@ -225,7 +255,14 @@ func (a *API) handleMe(w http.ResponseWriter, r *http.Request, p identity.Princi
 		"permissions":    p.Permissions,
 		"platform_admin": p.PlatformAdmin,
 		"expires_at":     p.ExpiresAt,
-	}, nil)
+	}
+	if p.ImpersonatedBy != nil {
+		payload["impersonating"] = true
+		payload["impersonated_by"] = p.ImpersonatedBy
+		payload["impersonation_reason"] = p.ImpersonationReason
+		payload["impersonation_expires_at"] = p.ImpersonationExpiresAt
+	}
+	writeData(w, http.StatusOK, payload, nil)
 }
 
 type selectTenantRequest struct {

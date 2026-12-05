@@ -147,20 +147,71 @@ These are required for SOC 2 and cannot be provided by code alone:
   and stale uploads. Recommended starting points: staff sessions 7 days, buyer
   portal sessions 30 days, notifications 90 days, audit logs 12 months, order
   and tax records as required by local law (commonly 8 years in India).
-- **Data-processing agreements** with each tenant and each subprocessor where
-  PII is exchanged.
+- **Signed data-processing agreements** with each tenant and each subprocessor
+  where PII is exchanged. The in-app template and acceptance record are
+  available; legal review and countersignature remain an operator task.
+
+## 5a. DPA, subprocessors and DSAR tooling
+
+- **DPA:** template in `docs/DPA.md`. Owners/managers accept it in
+  **Settings → Compliance**; version, signatory, time and hashed IP are stored in
+  `tenant_dpa_acceptances`. Platform admins review acceptances via
+  `GET /api/v1/platform/dpa-acceptances`.
+- **Subprocessors:** disclosed in `docs/SUBPROCESSORS.md` and served from the
+  `subprocessors` table via `GET /api/v1/compliance/subprocessors`.
+- **DSAR workflow:** `POST /api/v1/compliance/dsar` opens an export, anonymise or
+  delete request for a customer, buyer portal account, worker or staff user.
+  `POST /api/v1/compliance/dsar/{id}/execute` produces a JSON export or erases
+  identifying fields while retaining statutory financial records. Request
+  numbers, reasons, results and completion metadata are stored in
+  `data_subject_requests`.
+  - Guard rails: self-erasure of the executing staff account is refused; only
+    `privacy.manage` can execute; the requester and executor are audited.
+  - Exports include customer/address/contact/order/invoice/portal data, worker
+    attendance and payroll, or staff profile/memberships/sessions/audit trail.
+- **Trust centre:** `GET /api/v1/compliance/status` reports SOC 2 status
+  (honestly `not_certified`), DPA acceptance, active subprocessor count, DSAR
+  counts and the implemented controls.
+
+## 5b. Broader audit coverage
+
+| Event | Action key |
+|---|---|
+| Staff data export | `data.exported` |
+| GSTR-1 CSV export | `reports.exported` |
+| Buyer portal sign-in | `buyer.session.started` |
+| Platform impersonation | `platform.impersonation.started` / `.ended` |
+| Support ticket lifecycle | `support.ticket.created` / `.replied` |
+| DPA acceptance | `compliance.dpa.accepted` |
+| DSAR lifecycle | `privacy.dsar.created` / `.exported` / `.erased` |
+
+## 5c. Status page and incident communication
+
+- Public status: `GET /api/v1/public/status` and the `/status` page show overall
+  health, six component states, active incidents with their update timeline and
+  incidents resolved in the last 30 days.
+- Platform administrators publish incidents from **Platform → Status &
+  incidents** (`POST /api/v1/platform/incidents`) and post audited updates
+  (`POST /api/v1/platform/incidents/{id}/updates`).
+- Audit actions: `incident.created`, `incident.updated`.
+- Structured JSON logs, trace/correlation IDs and these audit rows are the
+  integration point for an external SIEM. Shipping logs and paging on-call are
+  deployment responsibilities.
 
 ## 6. Known gaps (honest list)
 
 - No SOC 2 Type I/II report exists. An independent auditor, policies, evidence
-  collection and an observation window are still required.
-- No central SIEM, alerting pipeline or on-call rotation is shipped with the
-  code.
+  collection and an observation window are still required. The trust-centre
+  endpoint reports `not_certified` rather than implying otherwise.
+- The product ships a status page and audited incident communication, but no
+  central SIEM, paging pipeline or on-call rotation. Operators must ship logs
+  to their SIEM and configure paging.
 - Not every PII column is field-level encrypted. Database and backup volume
   encryption are assumed; integration credentials and staff TOTP secrets are the
   application-level encrypted fields.
-- No automated retention or anonymisation jobs yet; retention depends on the
-  operator.
+- Operational retention workers exist, but retention periods are not yet
+  configurable per tenant; DSAR erasure is staff-initiated, not a scheduled
+  anonymisation job.
 - Uploads are stored on instance-local disk by default, not object storage with
   signed URLs.
 - Background workers run inside the API process; at scale they need a separate

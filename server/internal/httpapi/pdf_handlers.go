@@ -158,13 +158,31 @@ func (a *API) handleInvoicePDF(w http.ResponseWriter, r *http.Request, p identit
 		return
 	}
 	b := a.pdfBusiness(r, p.ActiveTenant.ID)
+	var templateTitle, templateFooter, templateTerms string
+	showGSTIN, showBank := true, true
+	var templateID *string
+	if err := a.pool.QueryRow(r.Context(), `
+		SELECT title, COALESCE(footer,''), COALESCE(terms,''), show_gstin, show_bank, id::text
+		FROM invoice_templates WHERE tenant_id=$1
+		  AND (id = NULLIF($2,'')::uuid OR ($2='' AND is_default))
+		LIMIT 1`, p.ActiveTenant.ID, func() string {
+		if inv.TemplateID != nil {
+			return *inv.TemplateID
+		}
+		return ""
+	}()).Scan(&templateTitle, &templateFooter, &templateTerms, &showGSTIN, &showBank, &templateID); err == nil {
+		_ = templateID
+	}
+	if templateTitle == "" {
+		templateTitle = "TAX INVOICE"
+	}
 	pdf := newDocumentPDF()
-	pdfHeader(pdf, b, "TAX INVOICE", inv.InvoiceNumber)
+	pdfHeader(pdf, b, templateTitle, inv.InvoiceNumber)
 
 	pdf.SetFont("Helvetica", "", 9)
 	pdf.CellFormat(90, 5, "Bill to: "+inv.CustomerName, "", 0, "L", false, 0, "")
 	pdf.CellFormat(90, 5, "Invoice date: "+inv.InvoiceDate, "", 1, "R", false, 0, "")
-	if inv.CustomerGSTIN != nil {
+	if inv.CustomerGSTIN != nil && showGSTIN {
 		pdf.CellFormat(90, 5, "GSTIN: "+*inv.CustomerGSTIN, "", 0, "L", false, 0, "")
 	}
 	pdf.CellFormat(90, 5, "Due date: "+inv.DueDate, "", 1, "R", false, 0, "")
@@ -220,14 +238,21 @@ func (a *API) handleInvoicePDF(w http.ResponseWriter, r *http.Request, p identit
 		pdf.CellFormat(35, 6, row[1], "", 1, "R", false, 0, "")
 	}
 	pdf.SetY(pdf.GetY() + 6)
-	if b.Bank != "" {
+	if b.Bank != "" && showBank {
 		pdf.SetFont("Helvetica", "", 8)
 		pdf.MultiCell(0, 4, "Bank: "+b.Bank, "", "L", false)
+	}
+	if templateTerms != "" {
+		pdf.SetFont("Helvetica", "", 8)
+		pdf.MultiCell(0, 4, templateTerms, "", "L", false)
 	}
 	pdf.Ln(3)
 	pdf.SetFont("Helvetica", "", 8)
 	pdf.SetTextColor(100, 110, 120)
-	footer := b.Footer
+	footer := templateFooter
+	if footer == "" {
+		footer = b.Footer
+	}
 	if footer == "" {
 		footer = a.tenantPreferenceString(r, p.ActiveTenant.ID, "billing.invoice_footer")
 	}
@@ -328,6 +353,15 @@ func (a *API) handleDeliveryChallanPDF(w http.ResponseWriter, r *http.Request, p
 	if d.TrackingNumber != nil {
 		pdf.CellFormat(0, 5, "Tracking: "+*d.TrackingNumber, "", 1, "L", false, 0, "")
 	}
+	if d.TransporterName != nil {
+		pdf.CellFormat(0, 5, "Transporter: "+*d.TransporterName+transportGSTIN(d.TransporterGSTIN), "", 1, "L", false, 0, "")
+	}
+	if d.VehicleNumber != nil {
+		pdf.CellFormat(0, 5, "Vehicle: "+*d.VehicleNumber+" · "+humanTransportMode(d.TransportMode), "", 1, "L", false, 0, "")
+	}
+	if d.EWayBillNumber != nil {
+		pdf.CellFormat(0, 5, "E-way bill: "+*d.EWayBillNumber+" ("+d.EWayStatus+")", "", 1, "L", false, 0, "")
+	}
 	pdf.Ln(4)
 	widths := []float64{8, 120, 26, 26}
 	pdfTableHeader(pdf, []string{"#", "Item", "Quantity", "Unit"}, widths)
@@ -353,4 +387,18 @@ func stringValue(v *string) string {
 		return "—"
 	}
 	return *v
+}
+
+func transportGSTIN(gstin *string) string {
+	if gstin == nil || *gstin == "" {
+		return ""
+	}
+	return " · GSTIN " + *gstin
+}
+
+func humanTransportMode(mode string) string {
+	if mode == "" {
+		return "road"
+	}
+	return strings.ToUpper(mode[:1]) + mode[1:]
 }

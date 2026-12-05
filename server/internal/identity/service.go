@@ -96,14 +96,21 @@ type MembershipView struct {
 }
 
 type Principal struct {
-	User          User             `json:"user"`
-	SessionID     string           `json:"-"`
-	ExpiresAt     time.Time        `json:"expires_at"`
-	ActiveTenant  *TenantSummary   `json:"active_tenant,omitempty"`
-	Membership    *MembershipView  `json:"membership,omitempty"`
-	Memberships   []MembershipView `json:"memberships"`
-	Permissions   []string         `json:"permissions"`
-	PlatformAdmin bool             `json:"platform_admin"`
+	User                   User             `json:"user"`
+	SessionID              string           `json:"-"`
+	ExpiresAt              time.Time        `json:"expires_at"`
+	ActiveTenant           *TenantSummary   `json:"active_tenant,omitempty"`
+	Membership             *MembershipView  `json:"membership,omitempty"`
+	Memberships            []MembershipView `json:"memberships"`
+	Permissions            []string         `json:"permissions"`
+	PlatformAdmin          bool             `json:"platform_admin"`
+	ImpersonatedBy         *string          `json:"impersonated_by,omitempty"`
+	ImpersonationReason    *string          `json:"impersonation_reason,omitempty"`
+	ImpersonationExpiresAt *time.Time       `json:"impersonation_expires_at,omitempty"`
+}
+
+func (p *Principal) Impersonating() bool {
+	return p.ImpersonatedBy != nil && p.ActiveTenant != nil
 }
 
 func (p *Principal) Can(permission string) bool {
@@ -415,25 +422,30 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Principal, er
 // permissions for a session ID.
 func (s *Service) LoadPrincipal(ctx context.Context, sessionID string) (Principal, error) {
 	var (
-		p             Principal
-		userID        string
-		email         string
-		displayName   string
-		phone         *string
-		avatar        *string
-		verifiedAt    *time.Time
-		activeTenant  *string
-		platformAdmin bool
+		p                      Principal
+		userID                 string
+		email                  string
+		displayName            string
+		phone                  *string
+		avatar                 *string
+		verifiedAt             *time.Time
+		activeTenant           *string
+		platformAdmin          bool
+		impersonatedBy         *string
+		impersonationReason    *string
+		impersonationExpiresAt *time.Time
 	)
 
 	err := s.pool.QueryRow(ctx, `
 		SELECT s.id, s.expires_at, u.id, u.email, u.display_name, u.phone, u.avatar_url,
 		       u.email_verified_at, u.mfa_enabled, s.active_tenant_id,
-		       EXISTS(SELECT 1 FROM platform_admins pa WHERE pa.user_id=u.id)
+		       EXISTS(SELECT 1 FROM platform_admins pa WHERE pa.user_id=u.id),
+		       s.impersonated_by::text, s.impersonation_reason, s.impersonation_expires_at
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.id = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`, sessionID,
-	).Scan(&p.SessionID, &p.ExpiresAt, &userID, &email, &displayName, &phone, &avatar, &verifiedAt, &p.User.MFAEnabled, &activeTenant, &platformAdmin)
+	).Scan(&p.SessionID, &p.ExpiresAt, &userID, &email, &displayName, &phone, &avatar, &verifiedAt, &p.User.MFAEnabled, &activeTenant, &platformAdmin,
+		&impersonatedBy, &impersonationReason, &impersonationExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Principal{}, ErrUnauthenticated
 	}
@@ -446,6 +458,12 @@ func (s *Service) LoadPrincipal(ctx context.Context, sessionID string) (Principa
 		AvatarURL: avatar, EmailVerified: verifiedAt != nil,
 	}
 	p.PlatformAdmin = platformAdmin
+	p.ImpersonatedBy = impersonatedBy
+	p.ImpersonationReason = impersonationReason
+	p.ImpersonationExpiresAt = impersonationExpiresAt
+	if impersonationExpiresAt != nil && time.Now().After(*impersonationExpiresAt) {
+		return Principal{}, ErrUnauthenticated
+	}
 
 	memberships, err := s.memberships(ctx, userID)
 	if err != nil {
@@ -454,7 +472,21 @@ func (s *Service) LoadPrincipal(ctx context.Context, sessionID string) (Principa
 	p.Memberships = memberships
 	p.Permissions = []string{}
 
-	if activeTenant != nil {
+	if activeTenant != nil && impersonatedBy != nil {
+		// Impersonation bypasses membership: a platform admin gets wildcard
+		// permissions in the target workspace for the time-boxed session.
+		tenant, err := s.tenantSummary(ctx, *activeTenant)
+		if err != nil {
+			if !errors.Is(err, ErrTenantNotFound) {
+				return Principal{}, err
+			}
+		} else {
+			p.ActiveTenant = &tenant
+			p.Permissions = []string{"*"}
+			// An impersonation session must not retain platform-admin powers.
+			p.PlatformAdmin = false
+		}
+	} else if activeTenant != nil {
 		tenant, membership, perms, err := s.tenantContext(ctx, *activeTenant, userID)
 		if err != nil {
 			if !errors.Is(err, ErrTenantNotFound) {
@@ -501,7 +533,7 @@ func (s *Service) memberships(ctx context.Context, userID string) ([]MembershipV
 	return out, rows.Err()
 }
 
-func (s *Service) tenantContext(ctx context.Context, tenantID, userID string) (*TenantSummary, *MembershipView, []string, error) {
+func (s *Service) tenantSummary(ctx context.Context, tenantID string) (TenantSummary, error) {
 	var t TenantSummary
 	var onboarded bool
 	err := s.pool.QueryRow(ctx, `
@@ -522,12 +554,20 @@ func (s *Service) tenantContext(ctx context.Context, tenantID, userID string) (*
 	).Scan(&t.ID, &t.Slug, &t.DisplayName, &t.Status, &t.Currency, &t.Timezone, &onboarded,
 		&t.PlanCode, &t.PlanName, &t.SubscriptionStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, nil, ErrTenantNotFound
+		return t, ErrTenantNotFound
 	}
+	if err != nil {
+		return t, err
+	}
+	t.Onboarded = onboarded
+	return t, nil
+}
+
+func (s *Service) tenantContext(ctx context.Context, tenantID, userID string) (*TenantSummary, *MembershipView, []string, error) {
+	t, err := s.tenantSummary(ctx, tenantID)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	t.Onboarded = onboarded
 
 	var m MembershipView
 	err = s.pool.QueryRow(ctx, `
@@ -609,10 +649,15 @@ func (s *Service) SelectTenant(ctx context.Context, p Principal, tenantID string
 func (s *Service) RotateSession(ctx context.Context, sessionID, userAgent, ipHash string) (string, Principal, error) {
 	var userID string
 	var tenantID *string
+	var impersonatedBy *string
+	var impersonationReason *string
+	var impersonationExpiresAt *time.Time
 	err := s.pool.QueryRow(ctx, `
-		SELECT user_id, active_tenant_id FROM sessions
+		SELECT user_id, active_tenant_id, impersonated_by::text, impersonation_reason,
+		       impersonation_expires_at
+		FROM sessions
 		WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()`, sessionID,
-	).Scan(&userID, &tenantID)
+	).Scan(&userID, &tenantID, &impersonatedBy, &impersonationReason, &impersonationExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", Principal{}, ErrUnauthenticated
 	}
@@ -624,13 +669,20 @@ func (s *Service) RotateSession(ctx context.Context, sessionID, userAgent, ipHas
 	if err != nil {
 		return "", Principal{}, err
 	}
+	expiresAt := time.Now().Add(s.sessionTTL)
+	// Never extend an impersonation window through a token refresh.
+	if impersonationExpiresAt != nil && impersonationExpiresAt.Before(expiresAt) {
+		expiresAt = *impersonationExpiresAt
+	}
 	var newSessionID string
 	err = database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO sessions (user_id, token_hash, active_tenant_id, user_agent, ip_hash, expires_at)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			INSERT INTO sessions (user_id, token_hash, active_tenant_id, user_agent, ip_hash, expires_at,
+			                      impersonated_by, impersonation_reason, impersonation_expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			RETURNING id`,
-			userID, tokenHash, tenantID, truncate(userAgent, 500), ipHash, time.Now().Add(s.sessionTTL),
+			userID, tokenHash, tenantID, truncate(userAgent, 500), ipHash, expiresAt,
+			impersonatedBy, impersonationReason, impersonationExpiresAt,
 		).Scan(&newSessionID); err != nil {
 			return err
 		}
@@ -1007,4 +1059,84 @@ func truncate(s string, n int) string {
 func IsUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+// StartImpersonation opens a time-boxed session for a platform admin in a
+// target tenant. The new session carries an explicit marker so every audit
+// row and the /auth/me payload show who is really acting.
+func (s *Service) StartImpersonation(ctx context.Context, p Principal, tenantID, reason string, minutes int, userAgent, ipHash string) (string, Principal, error) {
+	if !p.PlatformAdmin {
+		return "", Principal{}, ErrUnauthenticated
+	}
+	if p.ImpersonatedBy != nil {
+		return "", Principal{}, validation("impersonation", "ALREADY_IMPERSONATING", "End the current impersonation before starting another.")
+	}
+	reason = strings.TrimSpace(reason)
+	if len(reason) < 5 {
+		return "", Principal{}, validation("reason", "TOO_SHORT", "Give a reason of at least 5 characters.")
+	}
+	if minutes <= 0 {
+		minutes = 30
+	}
+	if minutes > 60 {
+		minutes = 60
+	}
+	if _, err := s.tenantSummary(ctx, tenantID); err != nil {
+		return "", Principal{}, err
+	}
+	token, tokenHash, err := auth.NewSessionToken()
+	if err != nil {
+		return "", Principal{}, err
+	}
+	expiresAt := time.Now().Add(time.Duration(minutes) * time.Minute)
+	var sessionID string
+	err = database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO sessions (user_id, token_hash, active_tenant_id, user_agent, ip_hash, expires_at,
+			                      impersonated_by, impersonation_reason, impersonation_expires_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$1,$7,$6)
+			RETURNING id`,
+			p.User.ID, tokenHash, tenantID, truncate(userAgent, 500), ipHash, expiresAt, reason,
+		).Scan(&sessionID); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			TenantID: &tenantID, ActorUserID: &p.User.ID,
+			Action: "platform.impersonation.started", EntityType: "session", EntityID: &sessionID,
+			Reason: reason, IPHash: ipHash,
+			Metadata: map[string]any{"minutes": minutes, "expires_at": expiresAt},
+		})
+	})
+	if err != nil {
+		return "", Principal{}, err
+	}
+	principal, err := s.LoadPrincipal(ctx, sessionID)
+	if err != nil {
+		return "", Principal{}, err
+	}
+	return token, principal, nil
+}
+
+// EndImpersonation revokes the current impersonation session and records it.
+func (s *Service) EndImpersonation(ctx context.Context, p Principal) error {
+	if p.ImpersonatedBy == nil {
+		return validation("impersonation", "NOT_IMPERSONATING", "This session is not impersonating a workspace.")
+	}
+	tenantID := ""
+	if p.ActiveTenant != nil {
+		tenantID = p.ActiveTenant.ID
+	}
+	var tenantPtr *string
+	if tenantID != "" {
+		tenantPtr = &tenantID
+	}
+	return database.WithTx(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET revoked_at=now() WHERE id=$1`, p.SessionID); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Entry{
+			TenantID: tenantPtr, ActorUserID: &p.User.ID,
+			Action: "platform.impersonation.ended", EntityType: "session", EntityID: &p.SessionID,
+		})
+	})
 }

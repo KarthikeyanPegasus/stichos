@@ -102,6 +102,24 @@ func TestProductionWorkOrderFlow(t *testing.T) {
 		t.Fatalf("daily summary: %d %s", resp.StatusCode, body)
 	}
 
+	// Copy the current production day onto tomorrow.
+	tomorrow := time.Now().AddDate(0, 0, 1).Format("2006-01-02")
+	resp, body = env.do(t, http.MethodPost, "/api/v1/production-entries/copy-previous-day", token, map[string]any{
+		"production_date": tomorrow,
+	})
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(string(body), `"copied":2`) {
+		t.Fatalf("copy previous day: %d %s", resp.StatusCode, body)
+	}
+	var copiedRows int
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT count(*) FROM production_entries WHERE tenant_id=$1 AND production_date=$2`,
+		registered.Data.ActiveTenant.ID, tomorrow).Scan(&copiedRows); err != nil {
+		t.Fatalf("copied rows: %v", err)
+	}
+	if copiedRows != 2 {
+		t.Fatalf("copied rows = %d, want 2", copiedRows)
+	}
+
 	// Over-input is rejected.
 	resp, _ = env.do(t, http.MethodPost, "/api/v1/production-entries", token, map[string]any{
 		"work_order_id": wo.ID, "production_date": time.Now().Format("2006-01-02"),
@@ -270,5 +288,99 @@ func TestShiftAndMachineProductionEntry(t *testing.T) {
 	})
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid unit status = %d, want 422", resp.StatusCode)
+	}
+}
+
+func TestBulkProductionEntriesTransaction(t *testing.T) {
+	env := newTestEnv(t, nil, nil)
+	reg := env.register(t, "bulk@sewio.test", "SuperSecret123", "Bulk Owner", "Bulk Works")
+	token := reg.Data.SessionToken
+	tenantID := reg.Data.ActiveTenant.ID
+
+	resp, body := env.do(t, http.MethodPost, "/api/v1/production/routes", token, map[string]any{
+		"name": "Bulk route", "stages": []map[string]any{{"name": "Stitching", "stage_code": "ST", "sequence": 1}},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("route: %d %s", resp.StatusCode, body)
+	}
+	var routeOut struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(body, &routeOut)
+	resp, body = env.do(t, http.MethodPost, "/api/v1/work-orders", token, map[string]any{
+		"description": "Bulk order", "target_quantity": "500", "route_id": routeOut.Data.ID,
+		"planned_start": time.Now().Format("2006-01-02"),
+		"planned_end":   time.Now().AddDate(0, 0, 3).Format("2006-01-02"),
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("work order: %d %s", resp.StatusCode, body)
+	}
+	var woOut struct {
+		Data workOrder `json:"data"`
+	}
+	_ = json.Unmarshal(body, &woOut)
+	for _, action := range []string{"release", "start"} {
+		resp, body = env.do(t, http.MethodPost, "/api/v1/work-orders/"+woOut.Data.ID+"/"+action, token, map[string]any{})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("work order %s: %d %s", action, resp.StatusCode, body)
+		}
+	}
+	stageID := woOut.Data.Stages[0].ID
+	date := time.Now().AddDate(0, 0, 2).Format("2006-01-02")
+
+	resp, body = env.do(t, http.MethodPost, "/api/v1/production-entries/bulk", token, map[string]any{
+		"entries": []map[string]any{
+			{"work_order_id": woOut.Data.ID, "work_order_stage_id": stageID, "production_date": date,
+				"input_quantity": "100", "good_quantity": "90", "reject_quantity": "5", "rework_quantity": "5", "hours_worked": "8"},
+			{"work_order_id": woOut.Data.ID, "work_order_stage_id": stageID, "production_date": date,
+				"input_quantity": "50", "good_quantity": "48", "reject_quantity": "2", "rework_quantity": "0", "hours_worked": "4"},
+		},
+	})
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(string(body), `"good_quantity":"90.000000"`) {
+		t.Fatalf("bulk create: %d %s", resp.StatusCode, body)
+	}
+	var bulkOut struct {
+		Data []productionEntry `json:"data"`
+	}
+	_ = json.Unmarshal(body, &bulkOut)
+	if len(bulkOut.Data) != 2 {
+		t.Fatalf("bulk rows = %d, want 2", len(bulkOut.Data))
+	}
+	var stageGood, entryCount int
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT count(*) FROM production_entries WHERE tenant_id=$1 AND production_date=$2`,
+		tenantID, date).Scan(&entryCount); err != nil {
+		t.Fatalf("entry count: %v", err)
+	}
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT good_quantity FROM work_order_stages WHERE tenant_id=$1 AND id=$2`,
+		tenantID, stageID).Scan(&stageGood); err != nil {
+		t.Fatalf("stage good: %v", err)
+	}
+	if entryCount != 2 || stageGood != 138 {
+		t.Fatalf("entries=%d stage good=%d", entryCount, stageGood)
+	}
+
+	// A validation failure on any row rolls the whole batch back.
+	resp, body = env.do(t, http.MethodPost, "/api/v1/production-entries/bulk", token, map[string]any{
+		"entries": []map[string]any{
+			{"work_order_id": woOut.Data.ID, "work_order_stage_id": stageID, "production_date": date,
+				"input_quantity": "10", "good_quantity": "5"},
+			{"work_order_id": woOut.Data.ID, "work_order_stage_id": stageID, "production_date": date,
+				"input_quantity": "10", "good_quantity": "0"},
+		},
+	})
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), "entries[1]") {
+		t.Fatalf("bulk rollback: %d %s", resp.StatusCode, body)
+	}
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT count(*) FROM production_entries WHERE tenant_id=$1 AND production_date=$2`,
+		tenantID, date).Scan(&entryCount); err != nil {
+		t.Fatalf("entry count after rollback: %v", err)
+	}
+	if entryCount != 2 {
+		t.Fatalf("rollback left %d entries, want 2", entryCount)
 	}
 }

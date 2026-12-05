@@ -29,14 +29,22 @@ type supplierBill struct {
 	TaxTotal     string    `json:"tax_total"`
 	GrandTotal   string    `json:"grand_total"`
 	AmountPaid   string    `json:"amount_paid"`
+	CreditTotal  string    `json:"credit_total"`
 	Outstanding  string    `json:"outstanding"`
+	TDSSection   *string   `json:"tds_section,omitempty"`
+	TDSRate      string    `json:"tds_rate"`
+	TDSAmount    string    `json:"tds_amount"`
+	NetPayable   string    `json:"net_payable"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
 const supplierBillSelect = `
 	SELECT b.id, b.bill_number, b.supplier_id, s.name, po.po_number, b.bill_date::text, b.due_date::text,
 	       b.status, b.currency, b.subtotal::text, b.tax_total::text, b.grand_total::text,
-	       b.amount_paid::text, (b.grand_total - b.amount_paid)::text, b.created_at
+	       b.amount_paid::text, b.credit_total::text,
+	       (b.grand_total - b.credit_total - b.amount_paid)::text,
+	       b.tds_section, b.tds_rate::text, b.tds_amount::text,
+	       (b.grand_total - b.tds_amount)::text, b.created_at
 	FROM supplier_bills b
 	JOIN suppliers s ON s.tenant_id=b.tenant_id AND s.id=b.supplier_id
 	LEFT JOIN purchase_orders po ON po.tenant_id=b.tenant_id AND po.id=b.purchase_order_id`
@@ -45,7 +53,8 @@ func scanSupplierBill(row rowScanner) (supplierBill, error) {
 	var b supplierBill
 	err := row.Scan(&b.ID, &b.BillNumber, &b.SupplierID, &b.SupplierName, &b.PONumber, &b.BillDate,
 		&b.DueDate, &b.Status, &b.Currency, &b.Subtotal, &b.TaxTotal, &b.GrandTotal,
-		&b.AmountPaid, &b.Outstanding, &b.CreatedAt)
+		&b.AmountPaid, &b.CreditTotal, &b.Outstanding, &b.TDSSection, &b.TDSRate, &b.TDSAmount,
+		&b.NetPayable, &b.CreatedAt)
 	return b, err
 }
 
@@ -372,12 +381,12 @@ func (a *API) handleCreateSupplierPayment(w http.ResponseWriter, r *http.Request
 			if allocated.GreaterThan(amount) {
 				return invalid("allocations", "OVER_ALLOCATED", "Allocations cannot exceed the payment amount.")
 			}
-			var grand, paid decimal.Decimal
+			var grand, credit, paid decimal.Decimal
 			var status string
 			if err := tx.QueryRow(r.Context(), `
-				SELECT grand_total, amount_paid, status FROM supplier_bills
+				SELECT grand_total, credit_total, amount_paid, status FROM supplier_bills
 				WHERE tenant_id=$1 AND id=$2 AND supplier_id=$3 FOR UPDATE`,
-				tenantID, alloc.BillID, req.SupplierID).Scan(&grand, &paid, &status); err != nil {
+				tenantID, alloc.BillID, req.SupplierID).Scan(&grand, &credit, &paid, &status); err != nil {
 				if err == pgx.ErrNoRows {
 					return invalid("allocations", "NOT_FOUND", "A supplier bill was not found.")
 				}
@@ -386,7 +395,7 @@ func (a *API) handleCreateSupplierPayment(w http.ResponseWriter, r *http.Request
 			if status != "approved" && status != "partially_paid" {
 				return invalid("allocations", "INVALID_STATE", "Only approved or partially paid bills can receive payments.")
 			}
-			if allocAmount.GreaterThan(grand.Sub(paid)) {
+			if allocAmount.GreaterThan(grand.Sub(credit).Sub(paid)) {
 				return invalid("allocations", "OVER_ALLOCATED", "Allocation exceeds the bill outstanding balance.")
 			}
 			if _, err := tx.Exec(r.Context(), `
@@ -396,7 +405,7 @@ func (a *API) handleCreateSupplierPayment(w http.ResponseWriter, r *http.Request
 			}
 			newPaid := paid.Add(allocAmount)
 			newStatus := "partially_paid"
-			if newPaid.GreaterThanOrEqual(grand) {
+			if newPaid.Add(credit).GreaterThanOrEqual(grand) {
 				newStatus = "paid"
 			}
 			if _, err := tx.Exec(r.Context(), `

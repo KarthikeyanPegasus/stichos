@@ -521,6 +521,22 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+  /search:
+    get:
+      tags:
+      - Dashboard
+      summary: Search the tenant records the caller can view
+      parameters:
+      - in: query
+        name: q
+        required: true
+        schema:
+          type: string
+          minLength: 2
+          maxLength: 80
+      responses:
+        '200':
+          description: Grouped search hits
   /dashboard/summary:
     get:
       tags:
@@ -2114,6 +2130,27 @@ paths:
       responses:
         '201':
           description: Success
+  /production-entries/copy-previous-day:
+    post:
+      tags:
+      - Production
+      summary: Copy the most recent production day onto a new date
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [production_date]
+              properties:
+                production_date:
+                  type: string
+                  format: date
+      responses:
+        '201':
+          description: Production day copied
+        '422':
+          description: No earlier production day
   /production-entries:
     get:
       tags:
@@ -2502,6 +2539,53 @@ paths:
       responses:
         '201':
           description: Success
+  /settings/subscription/invoices:
+    get:
+      tags:
+      - Settings
+      summary: List SaaS subscription invoices
+      responses:
+        '200':
+          description: Subscription invoices
+  /settings/subscription/cancel:
+    post:
+      tags:
+      - Settings
+      summary: Schedule cancellation at the end of the billing period
+      responses:
+        '200':
+          description: Cancellation scheduled
+  /settings/subscription/resume:
+    post:
+      tags:
+      - Settings
+      summary: Reverse a scheduled cancellation
+      responses:
+        '200':
+          description: Renewal resumed
+  /settings/subscription/checkout:
+    post:
+      tags:
+      - Settings
+      summary: Start a subscription checkout with an optional coupon
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plan_id]
+              properties:
+                plan_id:
+                  type: string
+                  format: uuid
+                coupon_code:
+                  type: string
+      responses:
+        '201':
+          description: Checkout created or activated immediately
+        '422':
+          description: Invalid plan, coupon or missing payment provider
   /settings/subscription/change:
     post:
       tags:
@@ -3188,6 +3272,25 @@ paths:
           description: Portal orders
         '401':
           description: Not signed in
+  /public/portal/orders/{orderID}:
+    get:
+      tags:
+      - Storefront
+      summary: Read one portal order with lines and invoices
+      parameters:
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Portal order detail
+        '401':
+          description: Not signed in
+        '404':
+          description: Order not found for this buyer
   /public/storefront/{slug}:
     get:
       tags:
@@ -3311,6 +3414,58 @@ paths:
           description: Signed in
         '401':
           description: Invalid credentials
+  /public/storefront/{slug}/account/forgot-password:
+    post:
+      tags:
+      - Storefront
+      summary: Start a buyer password reset
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+      responses:
+        '200':
+          description: Reset started (does not disclose whether the email exists)
+  /public/storefront/{slug}/account/reset-password:
+    post:
+      tags:
+      - Storefront
+      summary: Complete a buyer password reset
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token:
+                  type: string
+                password:
+                  type: string
+      responses:
+        '200':
+          description: Password updated
+        '422':
+          description: Invalid or expired token
   /public/storefront/{slug}/account/logout:
     post:
       tags:
@@ -3383,6 +3538,149 @@ paths:
           description: Account deleted
         '401':
           description: Not signed in
+  /public/storefront/{slug}/account/notifications:
+    get:
+      tags:
+      - Storefront
+      summary: List buyer notifications
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Buyer notifications
+        '401':
+          description: Not signed in
+  /public/storefront/{slug}/account/notifications/read:
+    post:
+      tags:
+      - Storefront
+      summary: Mark buyer notifications read
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Marked read
+        '401':
+          description: Not signed in
+  /public/storefront/{slug}/account/team:
+    get:
+      tags:
+      - Storefront
+      summary: List the buyer company team
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Team members and pending invites
+        '401':
+          description: Not signed in
+  /public/storefront/{slug}/account/team/invite:
+    post:
+      tags:
+      - Storefront
+      summary: Invite a company teammate
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '201':
+          description: Invitation created
+        '403':
+          description: Owner role required
+  /public/storefront/{slug}/account/team/{accountID}:
+    patch:
+      tags:
+      - Storefront
+      summary: Change a teammate role
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: accountID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Role updated
+    delete:
+      tags:
+      - Storefront
+      summary: Remove a teammate
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: accountID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Teammate removed
+  /public/storefront/{slug}/account/accept-invite:
+    post:
+      tags:
+      - Storefront
+      summary: Accept a company teammate invitation
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      responses:
+        '201':
+          description: Account created and signed in
+        '422':
+          description: Invalid or expired invitation
+  /public/storefront/{slug}/account/orders/{orderID}/deposit-link:
+    post:
+      tags:
+      - Storefront
+      summary: Create a hosted deposit payment link for an order
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Deposit checkout link
+        '401':
+          description: Not signed in
+        '422':
+          description: Deposit or payment provider not configured
   /public/storefront/{slug}/account/orders:
     get:
       tags:
@@ -3770,6 +4068,4630 @@ paths:
       responses:
         '200':
           description: Success
+  /worker/login:
+    post:
+      tags:
+      - Worker
+      summary: Worker PIN sign-in
+      responses:
+        '200':
+          description: Signed in
+        '401':
+          description: Invalid worker code or PIN
+  /worker/logout:
+    post:
+      tags:
+      - Worker
+      summary: Worker sign out
+      responses:
+        '200':
+          description: Signed out
+  /worker/me:
+    get:
+      tags:
+      - Worker
+      summary: Current worker session
+      responses:
+        '200':
+          description: Worker and tenant
+  /worker/work:
+    get:
+      tags:
+      - Worker
+      summary: Assigned and open stages plus recent entries
+      responses:
+        '200':
+          description: Worker work list
+  /worker/production:
+    post:
+      tags:
+      - Worker
+      summary: Record a production entry as a worker
+      responses:
+        '201':
+          description: Entry created
+  /work-order-stages/{id}/assign:
+    patch:
+      tags:
+      - Production
+      summary: Assign a work-order stage to a worker
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Stage assigned
+
+  /reports/gstr1:
+    get:
+      tags:
+      - Reports
+      summary: GSTR-1 working export as JSON or CSV
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: format
+        schema:
+          type: string
+          enum: [json, csv]
+      responses:
+        '200':
+          description: GSTR-1 report
+  /tax-periods:
+    get:
+      tags:
+      - Settings
+      summary: List GST return periods
+      responses:
+        '200':
+          description: Tax periods
+  /tax-periods/close:
+    post:
+      tags:
+      - Settings
+      summary: Snapshot GSTR-1 totals and close a GST period
+      responses:
+        '200':
+          description: Period closed
+  /gst/compliance-status:
+    get:
+      tags:
+      - Settings
+      summary: GST supplier details and provider readiness
+      responses:
+        '200':
+          description: Compliance status
+  /invoices/{id}/gst/{docType}:
+    get:
+      tags:
+      - Billing
+      summary: Preview e-invoice or e-way bill payload
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: docType
+        required: true
+        schema:
+          type: string
+          enum: [e-invoice, e-way-bill]
+      responses:
+        '200':
+          description: Document payload and configuration state
+  /invoices/{id}/gst/{docType}/submit:
+    post:
+      tags:
+      - Billing
+      summary: Queue an e-invoice or e-way bill submission
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: docType
+        required: true
+        schema:
+          type: string
+          enum: [e-invoice, e-way-bill]
+      responses:
+        '202':
+          description: Submission queued
+        '422':
+          description: GST provider not configured
+  /invoices/{id}/gst-submissions:
+    get:
+      tags:
+      - Billing
+      summary: List GST document submissions for an invoice
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Submissions
+
+  /support/tickets:
+    get:
+      tags:
+      - Support
+      summary: List workspace support tickets
+      responses:
+        '200':
+          description: Tickets
+    post:
+      tags:
+      - Support
+      summary: Open a support ticket
+      responses:
+        '201':
+          description: Ticket created
+  /support/tickets/{id}:
+    get:
+      tags:
+      - Support
+      summary: Get a support ticket and its conversation
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Ticket
+    patch:
+      tags:
+      - Support
+      summary: Update ticket status, priority or assignee
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Ticket updated
+  /support/tickets/{id}/messages:
+    post:
+      tags:
+      - Support
+      summary: Reply to a support ticket
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Reply added
+  /platform/support/tickets:
+    get:
+      tags:
+      - Platform
+      summary: List support tickets across all workspaces
+      responses:
+        '200':
+          description: Tickets
+  /platform/support/tickets/{id}:
+    get:
+      tags:
+      - Platform
+      summary: Get any workspace support ticket
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Ticket
+    patch:
+      tags:
+      - Platform
+      summary: Update any workspace support ticket
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Ticket updated
+  /platform/support/tickets/{id}/messages:
+    post:
+      tags:
+      - Platform
+      summary: Reply to a ticket as support staff
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Reply added
+  /platform/impersonate:
+    post:
+      tags:
+      - Platform
+      summary: Start a time-boxed, audited impersonation session
+      responses:
+        '201':
+          description: Impersonation session token
+  /platform/impersonate/end:
+    post:
+      tags:
+      - Platform
+      summary: End the current impersonation session
+      responses:
+        '200':
+          description: Ended
+  /platform/impersonation-events:
+    get:
+      tags:
+      - Platform
+      summary: Audit trail of impersonation start and end events
+      responses:
+        '200':
+          description: Events
+
+  /compliance/status:
+    get:
+      tags:
+      - Compliance
+      summary: Trust-centre posture, DPA and DSAR summary
+      responses:
+        '200':
+          description: Compliance status
+  /compliance/subprocessors:
+    get:
+      tags:
+      - Compliance
+      summary: List disclosed subprocessors
+      responses:
+        '200':
+          description: Subprocessors
+  /compliance/dpa/accept:
+    post:
+      tags:
+      - Compliance
+      summary: Record tenant acceptance of the current DPA
+      responses:
+        '200':
+          description: DPA accepted
+  /compliance/dsar:
+    get:
+      tags:
+      - Compliance
+      summary: List data-subject requests
+      responses:
+        '200':
+          description: Requests
+    post:
+      tags:
+      - Compliance
+      summary: Open a data-subject export or erasure request
+      responses:
+        '201':
+          description: Request created
+  /compliance/dsar/{id}:
+    get:
+      tags:
+      - Compliance
+      summary: Get a data-subject request and its result
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Request
+  /compliance/dsar/{id}/execute:
+    post:
+      tags:
+      - Compliance
+      summary: Execute a pending data-subject export or erasure
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Request completed
+  /platform/dpa-acceptances:
+    get:
+      tags:
+      - Platform
+      summary: List DPA acceptances across tenants
+      responses:
+        '200':
+          description: Acceptances
+
+  /public/status:
+    get:
+      tags:
+      - Public
+      summary: Public service status, components and incident history
+      responses:
+        '200':
+          description: Current status
+  /platform/incidents:
+    get:
+      tags:
+      - Platform
+      summary: List service incidents
+      responses:
+        '200':
+          description: Incidents
+    post:
+      tags:
+      - Platform
+      summary: Open a service incident
+      responses:
+        '201':
+          description: Incident created
+  /platform/incidents/{id}/updates:
+    post:
+      tags:
+      - Platform
+      summary: Post an incident update and change status
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Incident updated
+
+  /settings/subscription/invoices/{id}/retry:
+    post:
+      tags:
+      - Settings
+      summary: Retry automatic charging for an issued subscription invoice
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Charge attempt outcome
+        '409':
+          description: Invoice is not payable
+  /settings/subscription/charge-attempts:
+    get:
+      tags:
+      - Settings
+      summary: List automatic subscription charge attempts
+      responses:
+        '200':
+          description: Charge attempts
+
+  /production-entries/bulk:
+    post:
+      tags:
+      - Production
+      summary: Record up to 50 production entries in one transaction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entries]
+              properties:
+                entries:
+                  type: array
+                  maxItems: 50
+                  items:
+                    type: object
+      responses:
+        '201':
+          description: Entries created
+        '422':
+          description: Validation error on a row
+
+  /customers/{id}/addresses:
+    get:
+      tags:
+      - Customers
+      summary: List customer addresses
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Addresses
+    post:
+      tags:
+      - Customers
+      summary: Add a customer address
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Address created
+  /customers/{id}/addresses/{addressID}:
+    delete:
+      tags:
+      - Customers
+      summary: Delete a customer address
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: addressID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /customers/{id}/contacts:
+    get:
+      tags:
+      - Customers
+      summary: List customer contacts
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Contacts
+    post:
+      tags:
+      - Customers
+      summary: Add a customer contact
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Contact created
+  /customers/{id}/contacts/{contactID}:
+    delete:
+      tags:
+      - Customers
+      summary: Delete a customer contact
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: contactID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /customers/{id}/communications:
+    get:
+      tags:
+      - Customers
+      summary: List customer communications and follow-ups
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Communications
+    post:
+      tags:
+      - Customers
+      summary: Log a call, email, WhatsApp message, meeting or note
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Communication logged
+  /customers/{id}/communications/{communicationID}:
+    patch:
+      tags:
+      - Customers
+      summary: Complete or update a communication follow-up
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: communicationID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+  /orders/{id}/confirmation:
+    get:
+      tags:
+      - Orders
+      summary: Download an order confirmation PDF
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: PDF
+  /orders/{id}/send-confirmation:
+    post:
+      tags:
+      - Orders
+      summary: Queue the order confirmation email to the buyer
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '202':
+          description: Email queued
+
+  /public/portal/orders/{orderID}/messages:
+    get:
+      tags:
+      - Public
+      summary: Buyer order message thread
+      parameters:
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Messages
+    post:
+      tags:
+      - Public
+      summary: Buyer sends a message on an order
+      parameters:
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Message posted
+  /orders/{id}/messages:
+    get:
+      tags:
+      - Orders
+      summary: Staff view of the order message thread
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Messages
+    post:
+      tags:
+      - Orders
+      summary: Supplier replies on an order
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Message posted
+
+  /deliveries/{id}/packing-list:
+    get:
+      tags:
+      - Dispatch
+      summary: Download a packing list PDF
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: PDF
+  /deliveries/{id}/tracking:
+    get:
+      tags:
+      - Dispatch
+      summary: Delivery tracking timeline
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Delivery and events
+    post:
+      tags:
+      - Dispatch
+      summary: Add a tracking event
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Event added
+  /deliveries/{id}/pod:
+    post:
+      tags:
+      - Dispatch
+      summary: Record proof of delivery
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: POD recorded
+  /public/portal/orders/{orderID}/shipments:
+    get:
+      tags:
+      - Public
+      summary: Buyer view of deliveries and tracking events
+      parameters:
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Shipments
+
+  /saved-views:
+    get:
+      tags:
+      - Settings
+      summary: List private and shared saved views
+      parameters:
+      - in: query
+        name: entity_type
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Saved views
+    post:
+      tags:
+      - Settings
+      summary: Create or update a saved view
+      responses:
+        '201':
+          description: View saved
+  /saved-views/{id}:
+    delete:
+      tags:
+      - Settings
+      summary: Delete a saved view
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+
+  /sales-targets:
+    get:
+      tags:
+      - Reports
+      summary: Sales targets, achievement and commission
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Sales targets
+    post:
+      tags:
+      - Reports
+      summary: Create or update a sales target
+      responses:
+        '201':
+          description: Target saved
+  /sales-targets/{id}:
+    delete:
+      tags:
+      - Reports
+      summary: Archive a sales target
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Archived
+
+  /public/portal/orders/{orderID}/change-requests:
+    get:
+      tags:
+      - Public
+      summary: Buyer order change requests
+      parameters:
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Requests
+    post:
+      tags:
+      - Public
+      summary: Buyer requests a change or cancellation
+      parameters:
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Request created
+  /public/portal/orders/{orderID}/reorder:
+    post:
+      tags:
+      - Public
+      summary: Repeat a previous order
+      parameters:
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: New order created
+  /orders/{id}/change-requests:
+    get:
+      tags:
+      - Orders
+      summary: Staff view of buyer change requests
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Requests
+  /orders/{id}/change-requests/{requestID}:
+    patch:
+      tags:
+      - Orders
+      summary: Approve or reject a buyer change request
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: requestID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated requests
+
+  /reports/gstr3b:
+    get:
+      tags:
+      - Reports
+      summary: GSTR-3B working summary as JSON or CSV
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: format
+        schema:
+          type: string
+          enum: [json, csv]
+      responses:
+        '200':
+          description: GSTR-3B working summary
+
+  /help/topics:
+    get:
+      tags:
+      - Help
+      summary: Contextual help topics for the signed-in role
+      parameters:
+      - in: query
+        name: module
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Help topics
+  /help/topics/{key}/complete:
+    post:
+      tags:
+      - Help
+      summary: Mark a help topic complete for the current user
+      parameters:
+      - in: path
+        name: key
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Completed
+  /onboarding/guide:
+    get:
+      tags:
+      - Help
+      summary: Role-based onboarding guide and topic progress
+      responses:
+        '200':
+          description: Guide
+  /onboarding/sample-data:
+    post:
+      tags:
+      - Help
+      summary: Create a demo customer and order once per workspace
+      responses:
+        '201':
+          description: Sample data created
+        '200':
+          description: Already seeded
+
+  /reports/data-quality:
+    get:
+      tags:
+      - Reports
+      summary: Master-data quality checks with counts and samples
+      responses:
+        '200':
+          description: Data quality checks
+
+  /opening-balances:
+    get:
+      tags:
+      - Settings
+      summary: List opening balances
+      responses:
+        '200':
+          description: Opening balances
+    post:
+      tags:
+      - Settings
+      summary: Create or update the draft opening balance
+      responses:
+        '201':
+          description: Draft opening balance
+  /opening-balances/current:
+    get:
+      tags:
+      - Settings
+      summary: Current draft or latest opening balance with lines and totals
+      responses:
+        '200':
+          description: Opening balance or null
+  /opening-balances/{id}/lines:
+    post:
+      tags:
+      - Settings
+      summary: Add a stock, receivable or payable opening line
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Line added
+  /opening-balances/{id}/lines/{lineID}:
+    delete:
+      tags:
+      - Settings
+      summary: Delete a draft opening line
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: lineID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Line removed
+  /opening-balances/{id}/post:
+    post:
+      tags:
+      - Settings
+      summary: Post opening balances and create the opening stock transaction
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Posted opening balance
+
+  /webhooks/gst/{provider}:
+    post:
+      tags:
+      - Webhooks
+      summary: GSP callback for e-invoice or e-way bill status
+      parameters:
+      - in: path
+        name: provider
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Processed
+        '401':
+          description: Invalid signature
+  /gst/submissions/{id}:
+    get:
+      tags:
+      - Billing
+      summary: Get a GST document submission and provider response
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Submission
+  /gst/submissions/{id}/retry:
+    post:
+      tags:
+      - Billing
+      summary: Requeue a failed GST document submission
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Requeued
+  /gst/submissions/{id}/cancel:
+    post:
+      tags:
+      - Billing
+      summary: Cancel a queued or failed GST document submission
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Cancelled
+
+  /platform/alert-rules:
+    get:
+      tags:
+      - Platform
+      summary: List security and operations alert rules
+      responses:
+        '200':
+          description: Alert rules
+  /platform/alerts:
+    get:
+      tags:
+      - Platform
+      summary: List alert events
+      responses:
+        '200':
+          description: Alerts
+  /platform/alerts/{id}:
+    patch:
+      tags:
+      - Platform
+      summary: Acknowledge or resolve an alert
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+  /platform/security-events:
+    get:
+      tags:
+      - Platform
+      summary: Poll security-relevant audit events for SIEM shipping
+      parameters:
+      - in: query
+        name: since
+        schema:
+          type: string
+      - in: query
+        name: limit
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Security events
+
+  /payroll/lines/{id}/payslip:
+    get:
+      tags:
+      - Workforce
+      summary: Download a payslip PDF
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: PDF
+  /workers/{id}/statement:
+    get:
+      tags:
+      - Workforce
+      summary: Download an employee payroll statement PDF
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: PDF
+
+  /workers/{id}/advances:
+    get:
+      tags:
+      - Workforce
+      summary: List worker advances and loans
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Advances
+    post:
+      tags:
+      - Workforce
+      summary: Create an advance or loan
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Created
+  /workers/{id}/advances/{advanceID}:
+    delete:
+      tags:
+      - Workforce
+      summary: Delete an unrecovered advance
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: advanceID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /payroll/runs/{id}/adjustments:
+    get:
+      tags:
+      - Workforce
+      summary: List payroll bonuses, deductions, arrears and recoveries
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Adjustments
+    post:
+      tags:
+      - Workforce
+      summary: Add a payroll adjustment
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Created
+  /payroll/runs/{id}/adjustments/{adjustmentID}:
+    delete:
+      tags:
+      - Workforce
+      summary: Remove a draft payroll adjustment
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: adjustmentID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+
+  /barcode/{code}:
+    get:
+      tags:
+      - Inventory
+      summary: Resolve a scanned barcode across materials, products, orders, invoices, work orders, deliveries and workers
+      parameters:
+      - in: path
+        name: code
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Matching records
+  /barcodes/labels:
+    get:
+      tags:
+      - Inventory
+      summary: Download Code128 label PDF for materials or products
+      parameters:
+      - in: query
+        name: type
+        schema:
+          type: string
+          enum: [material, product]
+      - in: query
+        name: ids
+        schema:
+          type: string
+      responses:
+        '200':
+          description: PDF
+  /inventory/scan-issue:
+    post:
+      tags:
+      - Inventory
+      summary: Issue stock by scanning a material barcode
+      responses:
+        '201':
+          description: Stock issued
+
+  /bank-statements:
+    get:
+      tags:
+      - Billing
+      summary: List imported bank statements
+      responses:
+        '200':
+          description: Statements
+    post:
+      tags:
+      - Billing
+      summary: Import a bank statement CSV
+      responses:
+        '201':
+          description: Imported
+  /bank-statements/{id}:
+    get:
+      tags:
+      - Billing
+      summary: Bank statement lines and match status
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Lines
+  /bank-statements/{id}/auto-match:
+    post:
+      tags:
+      - Billing
+      summary: Auto-match statement lines to receipts and expenses
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Match count
+  /bank-lines/{id}/ignore:
+    post:
+      tags:
+      - Billing
+      summary: Ignore an unmatched statement line
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Ignored
+
+  /reports/accounting-export:
+    get:
+      tags:
+      - Reports
+      summary: Accounting export for Tally, Zoho Books and QuickBooks
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: format
+        schema:
+          type: string
+          enum: [csv, tally]
+      responses:
+        '200':
+          description: Ledger CSV or Tally XML
+
+  /withholding/rules:
+    get:
+      tags:
+      - Billing
+      summary: List TDS and TCS rules
+      responses:
+        '200':
+          description: Rules
+  /withholding/rules/{id}:
+    patch:
+      tags:
+      - Billing
+      summary: Update a withholding rate, threshold or enabled state
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+  /invoices/{id}/withholding:
+    post:
+      tags:
+      - Billing
+      summary: Apply or clear TCS on a draft invoice
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Invoice with TCS
+  /supplier-bills/{id}/withholding:
+    post:
+      tags:
+      - Procurement
+      summary: Apply or clear TDS on a supplier bill
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Bill with TDS
+  /reports/withholding:
+    get:
+      tags:
+      - Reports
+      summary: TDS and TCS register for a period
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Withholding register
+
+  /webhook-subscriptions:
+    get:
+      tags:
+      - Settings
+      summary: List tenant webhook subscriptions
+      responses:
+        '200':
+          description: Subscriptions
+    post:
+      tags:
+      - Settings
+      summary: Create a webhook subscription
+      responses:
+        '201':
+          description: Created
+  /webhook-subscriptions/{id}:
+    patch:
+      tags:
+      - Settings
+      summary: Update a webhook subscription
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+    delete:
+      tags:
+      - Settings
+      summary: Delete a webhook subscription
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /webhook-subscriptions/{id}/deliveries:
+    get:
+      tags:
+      - Settings
+      summary: Recent webhook delivery attempts
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Deliveries
+  /webhook-subscriptions/{id}/test:
+    post:
+      tags:
+      - Settings
+      summary: Queue a test webhook delivery
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '202':
+          description: Queued
+
+  /table-preferences/{key}:
+    get:
+      tags:
+      - Settings
+      summary: Get the signed-in user's column preference for a table
+      parameters:
+      - in: path
+        name: key
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Columns or null
+    put:
+      tags:
+      - Settings
+      summary: Save the signed-in user's column preference
+      parameters:
+      - in: path
+        name: key
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Saved
+
+  /reports/cash-flow:
+    get:
+      tags:
+      - Reports
+      summary: Daily expected cash inflow, outflow and cumulative balance
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Cash-flow calendar
+
+  /reports/buyer-cohorts:
+    get:
+      tags:
+      - Reports
+      summary: Monthly buyer first-order cohorts and retention
+      responses:
+        '200':
+          description: Cohorts and repeat rate
+
+  /exchange-rates:
+    get:
+      tags:
+      - Settings
+      summary: List exchange rates
+      responses:
+        '200':
+          description: Rates
+    post:
+      tags:
+      - Settings
+      summary: Create or update an exchange rate
+      responses:
+        '201':
+          description: Saved
+  /exchange-rates/{id}:
+    delete:
+      tags:
+      - Settings
+      summary: Delete an exchange rate
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /reports/fx-gain-loss:
+    get:
+      tags:
+      - Reports
+      summary: Realized FX gain or loss on customer receipts
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: FX report
+
+  /warehouse-export/{dataset}:
+    get:
+      tags:
+      - Settings
+      summary: Streaming NDJSON warehouse export for BI loaders
+      parameters:
+      - in: path
+        name: dataset
+        required: true
+        schema:
+          type: string
+          enum: [customers, orders, invoices, production_entries, receipts]
+      - in: query
+        name: since
+        schema:
+          type: string
+          format: date-time
+      - in: query
+        name: limit
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: NDJSON rows
+
+  /reports/anomalies:
+    get:
+      tags:
+      - Reports
+      summary: Metric anomalies versus the previous equal-length period
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Anomaly metrics
+
+  /invoice-templates:
+    get:
+      tags:
+      - Billing
+      summary: List invoice templates
+      responses:
+        '200':
+          description: Templates
+    post:
+      tags:
+      - Billing
+      summary: Create an invoice template
+      responses:
+        '201':
+          description: Created
+  /invoice-templates/{id}/default:
+    post:
+      tags:
+      - Billing
+      summary: Set the default invoice template
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Default set
+  /invoice-templates/{id}:
+    delete:
+      tags:
+      - Billing
+      summary: Delete a non-default invoice template
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+
+  /custom-reports:
+    get:
+      tags:
+      - Reports
+      summary: List saved custom reports
+      responses:
+        '200':
+          description: Reports
+    post:
+      tags:
+      - Reports
+      summary: Create or update a custom report
+      responses:
+        '201':
+          description: Saved
+  /custom-reports/preview:
+    post:
+      tags:
+      - Reports
+      summary: Run an unsaved custom report definition
+      responses:
+        '200':
+          description: Rows
+  /custom-reports/{id}/run:
+    post:
+      tags:
+      - Reports
+      summary: Run a saved custom report
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Rows
+  /custom-reports/{id}:
+    delete:
+      tags:
+      - Reports
+      summary: Delete a saved custom report
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+
+  /sales-budgets:
+    get:
+      tags:
+      - Reports
+      summary: List monthly sales budgets
+      responses:
+        '200':
+          description: Budgets
+    post:
+      tags:
+      - Reports
+      summary: Create or update a monthly sales budget
+      responses:
+        '201':
+          description: Saved
+  /sales-budgets/{id}:
+    delete:
+      tags:
+      - Reports
+      summary: Delete a sales budget
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /reports/sales-performance:
+    get:
+      tags:
+      - Reports
+      summary: Monthly actuals versus budget, targets and forecast
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Performance rows
+
+  /features:
+    get:
+      tags:
+      - Settings
+      summary: Effective feature flags for the active tenant
+      responses:
+        '200':
+          description: Flags
+  /platform/feature-flags:
+    get:
+      tags:
+      - Platform
+      summary: List platform feature flags
+      responses:
+        '200':
+          description: Flags
+    post:
+      tags:
+      - Platform
+      summary: Create or update a feature flag
+      responses:
+        '201':
+          description: Saved
+  /platform/feature-flags/{key}:
+    delete:
+      tags:
+      - Platform
+      summary: Delete a feature flag
+      parameters:
+      - in: path
+        name: key
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Deleted
+  /platform/tenants/{tenantID}/features/{key}:
+    put:
+      tags:
+      - Platform
+      summary: Set a per-tenant feature override
+      parameters:
+      - in: path
+        name: tenantID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: key
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Override saved
+
+  /invoices/{id}/payment-attempts:
+    get:
+      tags:
+      - Billing
+      summary: Payment attempts for an invoice
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Attempts
+  /payment-refunds:
+    get:
+      tags:
+      - Billing
+      summary: List payment refunds
+      responses:
+        '200':
+          description: Refunds
+    post:
+      tags:
+      - Billing
+      summary: Request a full or partial refund
+      responses:
+        '201':
+          description: Refund requested
+  /payment-refunds/{id}/submit:
+    post:
+      tags:
+      - Billing
+      summary: Submit a pending refund to the connected provider
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '202':
+          description: Submitted
+        '422':
+          description: No payment provider configured
+  /payment-refunds/{id}/complete:
+    post:
+      tags:
+      - Billing
+      summary: Mark a refund processed or failed
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Final status
+
+  /vertical-templates:
+    get:
+      tags:
+      - Production
+      summary: List industry production-route templates
+      responses:
+        '200':
+          description: Templates
+  /vertical-templates/{key}/apply:
+    post:
+      tags:
+      - Production
+      summary: Create a production route from a vertical template
+      parameters:
+      - in: path
+        name: key
+        required: true
+        schema:
+          type: string
+      responses:
+        '201':
+          description: Route created
+
+  /inbound-channels:
+    get:
+      tags:
+      - Settings
+      summary: List inbound email/WhatsApp/webhook order channels
+      responses:
+        '200':
+          description: Channels
+    post:
+      tags:
+      - Settings
+      summary: Create an inbound channel and return its token once
+      responses:
+        '201':
+          description: Channel created
+  /inbound-channels/{id}:
+    patch:
+      tags:
+      - Settings
+      summary: Enable, disable or rename an inbound channel
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+    delete:
+      tags:
+      - Settings
+      summary: Delete an inbound channel
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /inbound/orders/{token}:
+    post:
+      tags:
+      - Orders
+      summary: Create or update an order from an inbound message
+      parameters:
+      - in: path
+        name: token
+        required: true
+        schema:
+          type: string
+      responses:
+        '201':
+          description: Order created or updated
+        '404':
+          description: Invalid or disabled channel token
+
+  /calendar/local-events:
+    get:
+      tags:
+      - Calendar
+      summary: List local and pulled calendar events
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Events
+    post:
+      tags:
+      - Calendar
+      summary: Create a local calendar event
+      responses:
+        '201':
+          description: Created
+  /calendar/local-events/{id}:
+    patch:
+      tags:
+      - Calendar
+      summary: Update a local calendar event
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+    delete:
+      tags:
+      - Calendar
+      summary: Delete a local calendar event
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /settings/integrations/calendar/{provider}/sync-two-way:
+    post:
+      tags:
+      - Settings
+      summary: Pull provider events and push local events back
+      parameters:
+      - in: path
+        name: provider
+        required: true
+        schema:
+          type: string
+          enum: [google_calendar, outlook_calendar]
+      responses:
+        '200':
+          description: Sync counts
+        '422':
+          description: Integration not configured
+
+  /reports/accounting-export/push:
+    post:
+      tags:
+      - Reports
+      summary: Push journal vouchers to Zoho Books or QuickBooks
+      responses:
+        '200':
+          description: Push result
+        '422':
+          description: Account mapping required or integration not configured
+  /settings/integrations/accounting/{provider}/mappings:
+    get:
+      tags:
+      - Settings
+      summary: List accounting account mappings
+      parameters:
+      - in: path
+        name: provider
+        required: true
+        schema:
+          type: string
+          enum: [zoho_books, quickbooks]
+      responses:
+        '200':
+          description: Mappings
+    put:
+      tags:
+      - Settings
+      summary: Save accounting account mappings
+      parameters:
+      - in: path
+        name: provider
+        required: true
+        schema:
+          type: string
+          enum: [zoho_books, quickbooks]
+      responses:
+        '200':
+          description: Saved
+  /settings/integrations/accounting/{provider}/runs:
+    get:
+      tags:
+      - Settings
+      summary: Accounting connector push history
+      parameters:
+      - in: path
+        name: provider
+        required: true
+        schema:
+          type: string
+          enum: [zoho_books, quickbooks]
+      responses:
+        '200':
+          description: Runs
+
+  /deliveries/{id}/courier/book:
+    post:
+      tags:
+      - Dispatch
+      summary: Book a shipment with the connected courier
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Booked with tracking number
+        '422':
+          description: Courier not configured
+  /deliveries/{id}/courier/track:
+    post:
+      tags:
+      - Dispatch
+      summary: Pull latest tracking scans from the courier
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Tracking events
+  /settings/courier-webhook:
+    get:
+      tags:
+      - Settings
+      summary: Get the courier webhook token and path
+      responses:
+        '200':
+          description: Webhook details
+  /settings/courier-webhook/rotate:
+    post:
+      tags:
+      - Settings
+      summary: Rotate the courier webhook token
+      responses:
+        '200':
+          description: New webhook token
+  /webhooks/courier/{token}:
+    post:
+      tags:
+      - Webhooks
+      summary: Receive a courier tracking event
+      parameters:
+      - in: path
+        name: token
+        required: true
+        schema:
+          type: string
+      responses:
+        '202':
+          description: Accepted
+        '200':
+          description: Duplicate event ignored
+        '404':
+          description: Unknown token or shipment
+
+  /settings/integrations/commerce/{provider}/import:
+    post:
+      tags:
+      - Settings
+      summary: Import orders from Shopify or WooCommerce
+      parameters:
+      - in: path
+        name: provider
+        required: true
+        schema:
+          type: string
+          enum: [shopify, woocommerce]
+      responses:
+        '200':
+          description: Import counts
+        '422':
+          description: Integration not configured
+  /settings/integrations/commerce/{provider}/runs:
+    get:
+      tags:
+      - Settings
+      summary: Commerce import history
+      parameters:
+      - in: path
+        name: provider
+        required: true
+        schema:
+          type: string
+          enum: [shopify, woocommerce]
+      responses:
+        '200':
+          description: Runs
+
+  /hardware/devices:
+    get:
+      tags:
+      - Settings
+      summary: List hardware devices
+      responses:
+        '200':
+          description: Devices
+    post:
+      tags:
+      - Settings
+      summary: Register a barcode scanner, weighbridge or machine device
+      responses:
+        '201':
+          description: Device created with one-time token
+  /hardware/devices/{id}:
+    patch:
+      tags:
+      - Settings
+      summary: Update a hardware device
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+    delete:
+      tags:
+      - Settings
+      summary: Delete a hardware device
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /hardware/devices/{id}/rotate-token:
+    post:
+      tags:
+      - Settings
+      summary: Rotate a hardware device token
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: New token
+  /hardware/readings:
+    get:
+      tags:
+      - Settings
+      summary: Recent hardware readings
+      responses:
+        '200':
+          description: Readings
+  /hardware/ingest/{token}:
+    post:
+      tags:
+      - Hardware
+      summary: Ingest a device reading
+      parameters:
+      - in: path
+        name: token
+        required: true
+        schema:
+          type: string
+      responses:
+        '201':
+          description: Reading accepted
+        '404':
+          description: Unknown or disabled device token
+        '422':
+          description: Invalid reading
+
+  /settings/tax-profile:
+    get:
+      tags:
+      - Settings
+      summary: Effective tax regime and components
+      responses:
+        '200':
+          description: Tax profile
+
+  /dunning/rules:
+    get:
+      tags:
+      - Billing
+      summary: List payment reminder rules
+      responses:
+        '200':
+          description: Rules
+    put:
+      tags:
+      - Billing
+      summary: Create or update payment reminder rules
+      responses:
+        '200':
+          description: Saved rules
+  /dunning/run:
+    post:
+      tags:
+      - Billing
+      summary: Queue payment reminders for due invoices
+      responses:
+        '200':
+          description: Run counts
+  /dunning/log:
+    get:
+      tags:
+      - Billing
+      summary: Reminder delivery log
+      responses:
+        '200':
+          description: Log rows
+
+  /customer-receipts/advances:
+    get:
+      tags:
+      - Billing
+      summary: List receipts with an unapplied advance balance
+      parameters:
+      - in: query
+        name: customer_id
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Advances
+  /customer-receipts/{id}/apply-advance:
+    post:
+      tags:
+      - Billing
+      summary: Apply an advance balance to an open invoice
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Applied
+        '422':
+          description: Over-allocation or invalid invoice
+
+  /reports/supplier-scorecards:
+    get:
+      tags:
+      - Reports
+      summary: Supplier OTIF, rejection and price-trend scorecards
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Scorecards
+
+  /procurement/reorder-suggestions:
+    get:
+      tags:
+      - Procurement
+      summary: Low-stock reorder suggestions
+      responses:
+        '200':
+          description: Suggestions
+  /procurement/reorder-suggestions/generate:
+    post:
+      tags:
+      - Procurement
+      summary: Generate draft purchase orders grouped by supplier
+      responses:
+        '201':
+          description: Created purchase orders
+  /procurement/material-suppliers:
+    get:
+      tags:
+      - Procurement
+      summary: Material supplier mappings
+      responses:
+        '200':
+          description: Mappings
+    put:
+      tags:
+      - Procurement
+      summary: Save a preferred supplier for a material
+      responses:
+        '200':
+          description: Saved
+
+  /purchase-returns:
+    get:
+      tags:
+      - Procurement
+      summary: List purchase returns
+      responses:
+        '200':
+          description: Returns
+    post:
+      tags:
+      - Procurement
+      summary: Create a draft purchase return
+      responses:
+        '201':
+          description: Created
+  /purchase-returns/{id}:
+    get:
+      tags:
+      - Procurement
+      summary: Purchase return detail
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Return and lines
+  /purchase-returns/{id}/{action}:
+    post:
+      tags:
+      - Procurement
+      summary: Post or cancel a purchase return
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: action
+        required: true
+        schema:
+          type: string
+          enum: [post, cancel]
+      responses:
+        '200':
+          description: Updated
+  /supplier-debit-notes:
+    get:
+      tags:
+      - Procurement
+      summary: List supplier debit notes
+      responses:
+        '200':
+          description: Debit notes
+  /supplier-debit-notes/{id}/apply:
+    post:
+      tags:
+      - Procurement
+      summary: Apply a debit note to a supplier bill
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Applied
+        '422':
+          description: Over-allocation or invalid state
+
+  /lots:
+    get:
+      tags:
+      - Inventory
+      summary: List material lots with available quantity
+      responses:
+        '200':
+          description: Lots
+    post:
+      tags:
+      - Inventory
+      summary: Create or update a lot with shelf-life dates
+      responses:
+        '201':
+          description: Saved
+  /lots/{id}:
+    patch:
+      tags:
+      - Inventory
+      summary: Update lot expiry or quality status
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+  /inventory/expiry-alerts:
+    get:
+      tags:
+      - Inventory
+      summary: Lots expiring soon or already expired
+      responses:
+        '200':
+          description: Alerts
+  /inventory/fefo:
+    get:
+      tags:
+      - Inventory
+      summary: First-expiry-first-out allocation preview
+      responses:
+        '200':
+          description: Suggested lot allocations
+  /inventory/fefo-issue:
+    post:
+      tags:
+      - Inventory
+      summary: Issue stock using first-expiry-first-out
+      responses:
+        '201':
+          description: Issued
+
+  /inventory/cycle-counts:
+    get:
+      tags:
+      - Inventory
+      summary: List cycle-count schedules
+      responses:
+        '200':
+          description: Schedules
+    post:
+      tags:
+      - Inventory
+      summary: Create a cycle-count schedule
+      responses:
+        '201':
+          description: Created
+  /inventory/cycle-counts/{id}:
+    patch:
+      tags:
+      - Inventory
+      summary: Update a cycle-count schedule
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+    delete:
+      tags:
+      - Inventory
+      summary: Delete a cycle-count schedule
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /inventory/cycle-counts/{id}/start:
+    post:
+      tags:
+      - Inventory
+      summary: Start a draft count from a schedule
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Count created
+  /inventory/stock-counts/{id}:
+    get:
+      tags:
+      - Inventory
+      summary: Stock count with lines
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Count
+  /inventory/stock-counts/{id}/lines:
+    put:
+      tags:
+      - Inventory
+      summary: Record counted quantities on a draft count
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+  /inventory/stock-counts/{id}/approval:
+    get:
+      tags:
+      - Inventory
+      summary: Variance approval status
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Approval status
+  /inventory/stock-counts/{id}/variance-decision:
+    post:
+      tags:
+      - Inventory
+      summary: Approve or reject a stock-count variance
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Decided
+
+  /attendance/devices:
+    get:
+      tags:
+      - Workforce
+      summary: List attendance devices
+      responses:
+        '200':
+          description: Devices
+    post:
+      tags:
+      - Workforce
+      summary: Register a biometric attendance device
+      responses:
+        '201':
+          description: Device with one-time token
+  /attendance/devices/{id}:
+    patch:
+      tags:
+      - Workforce
+      summary: Update an attendance device
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+    delete:
+      tags:
+      - Workforce
+      summary: Delete an attendance device
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /attendance/devices/{id}/rotate-token:
+    post:
+      tags:
+      - Workforce
+      summary: Rotate an attendance device token
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: New token
+  /attendance/import:
+    post:
+      tags:
+      - Workforce
+      summary: Import attendance punches as JSON or CSV
+      responses:
+        '200':
+          description: Import counts
+  /webhooks/attendance/{token}:
+    post:
+      tags:
+      - Webhooks
+      summary: Receive biometric punches from a device
+      parameters:
+      - in: path
+        name: token
+        required: true
+        schema:
+          type: string
+      responses:
+        '202':
+          description: Punches accepted
+        '404':
+          description: Unknown or disabled device token
+
+  /deliveries/{id}/compliance-docs:
+    get:
+      tags:
+      - Dispatch
+      summary: Test certificates and compliance documents for a delivery
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Documents
+    post:
+      tags:
+      - Dispatch
+      summary: Attach a test certificate or compliance document
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Created
+  /deliveries/{id}/compliance-docs/{docID}:
+    delete:
+      tags:
+      - Dispatch
+      summary: Delete a delivery compliance document
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: docID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /public/portal/orders/{orderID}/shipments/{deliveryID}/documents/{docID}/download:
+    get:
+      tags:
+      - Portal
+      summary: Buyer download of a visible compliance document
+      parameters:
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: deliveryID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: docID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: File
+
+  /vehicles:
+    get:
+      tags:
+      - Dispatch
+      summary: List vehicles
+      responses:
+        '200':
+          description: Vehicles
+    post:
+      tags:
+      - Dispatch
+      summary: Create a vehicle
+      responses:
+        '201':
+          description: Created
+  /vehicles/{id}:
+    patch:
+      tags:
+      - Dispatch
+      summary: Update a vehicle
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+  /delivery-runs:
+    get:
+      tags:
+      - Dispatch
+      summary: List delivery routes
+      responses:
+        '200':
+          description: Routes
+    post:
+      tags:
+      - Dispatch
+      summary: Plan a delivery route with ordered stops
+      responses:
+        '201':
+          description: Created
+        '422':
+          description: Capacity exceeded or delivery already routed
+  /delivery-runs/{id}:
+    get:
+      tags:
+      - Dispatch
+      summary: Delivery route with stops
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Route
+  /delivery-runs/{id}/{action}:
+    post:
+      tags:
+      - Dispatch
+      summary: Dispatch, complete or cancel a route
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: action
+        required: true
+        schema:
+          type: string
+          enum: [dispatch, complete, cancel]
+      responses:
+        '200':
+          description: Updated
+
+  /customer-complaints:
+    get:
+      tags:
+      - Quality
+      summary: List customer complaints
+      responses:
+        '200':
+          description: Complaints
+    post:
+      tags:
+      - Quality
+      summary: Record a customer complaint
+      responses:
+        '201':
+          description: Created
+  /customer-complaints/{id}:
+    patch:
+      tags:
+      - Quality
+      summary: Update complaint status, root cause and corrective action
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+  /reports/customer-quality:
+    get:
+      tags:
+      - Reports
+      summary: Complaint and return analytics
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Analytics
+
+  /reports/plan-actual:
+    get:
+      tags:
+      - Reports
+      summary: Planned versus actual production by stage, product, machine or worker
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: group_by
+        schema:
+          type: string
+          enum: [stage, product, machine, worker]
+      responses:
+        '200':
+          description: Comparison rows and totals
+
+  /procurement/approval-rules:
+    get:
+      tags:
+      - Procurement
+      summary: List purchase approval matrix rules
+      responses:
+        '200':
+          description: Rules
+    put:
+      tags:
+      - Procurement
+      summary: Save purchase approval matrix rules
+      responses:
+        '200':
+          description: Saved
+  /purchase-orders/{id}/approvals:
+    get:
+      tags:
+      - Procurement
+      summary: Purchase-order approval steps
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Steps
+
+  /goods-receipts/{id}/landed-costs:
+    get:
+      tags:
+      - Procurement
+      summary: Landed-cost entries for a goods receipt
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Entries and allocations
+    post:
+      tags:
+      - Procurement
+      summary: Add freight, duty or other landed cost and allocate it
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Created
+  /landed-costs/{id}:
+    delete:
+      tags:
+      - Procurement
+      summary: Delete a landed-cost entry
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /reports/landed-cost:
+    get:
+      tags:
+      - Reports
+      summary: Landed cost by material
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Report
+
+  /warehouses/{id}/bins:
+    get:
+      tags:
+      - Inventory
+      summary: List warehouse bins
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Bins
+    post:
+      tags:
+      - Inventory
+      summary: Create a warehouse bin
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Created
+  /warehouses/{id}/bins/{binID}:
+    patch:
+      tags:
+      - Inventory
+      summary: Update a bin
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: binID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+    delete:
+      tags:
+      - Inventory
+      summary: Delete an empty bin
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: binID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /warehouses/{id}/bin-stock:
+    get:
+      tags:
+      - Inventory
+      summary: Stock currently placed in bins
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Bin stock
+  /warehouses/{id}/put-away/suggestions:
+    get:
+      tags:
+      - Inventory
+      summary: Directed put-away suggestions
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Suggested bins
+  /warehouses/{id}/put-away:
+    post:
+      tags:
+      - Inventory
+      summary: Place stock into a bin
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Put away
+        '422':
+          description: Capacity or stock error
+
+  /quality/aql-plans:
+    get:
+      tags:
+      - Quality
+      summary: List AQL sampling plans
+      responses:
+        '200':
+          description: Plans
+  /quality/aql-plan:
+    get:
+      tags:
+      - Quality
+      summary: Resolve the sampling plan for a lot size
+      parameters:
+      - in: query
+        name: lot_size
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: aql
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Sampling plan
+  /qc/inspections/{id}/measurements:
+    get:
+      tags:
+      - Quality
+      summary: Inspection measurements
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Measurements
+    post:
+      tags:
+      - Quality
+      summary: Record sample measurements against limits
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Recorded
+
+  /rfqs:
+    get:
+      tags:
+      - Procurement
+      summary: List RFQs
+      responses:
+        '200':
+          description: RFQs
+    post:
+      tags:
+      - Procurement
+      summary: Create an RFQ with lines
+      responses:
+        '201':
+          description: Created
+  /rfqs/{id}:
+    get:
+      tags:
+      - Procurement
+      summary: RFQ detail with quotes
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: RFQ
+  /rfqs/{id}/quotes:
+    post:
+      tags:
+      - Procurement
+      summary: Add a supplier quote
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Created
+  /rfqs/{id}/comparison:
+    get:
+      tags:
+      - Procurement
+      summary: Per-line supplier quote comparison
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Comparison
+  /rfqs/{id}/award:
+    post:
+      tags:
+      - Procurement
+      summary: Award an RFQ to a quote
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Awarded
+
+  /qc/inspections/{id}/photos:
+    get:
+      tags:
+      - Quality
+      summary: Inspection photo evidence
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Photos
+    post:
+      tags:
+      - Quality
+      summary: Link an uploaded attachment as inspection evidence
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Linked
+  /qc/inspection-photos/{id}:
+    delete:
+      tags:
+      - Quality
+      summary: Remove an inspection photo link
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /quality/capa:
+    get:
+      tags:
+      - Quality
+      summary: List corrective and preventive actions
+      responses:
+        '200':
+          description: CAPA
+    post:
+      tags:
+      - Quality
+      summary: Create a CAPA
+      responses:
+        '201':
+          description: Created
+  /quality/capa/{id}:
+    patch:
+      tags:
+      - Quality
+      summary: Update CAPA status and actions
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+
+  /compliance/legal-holds:
+    get:
+      tags:
+      - Compliance
+      summary: List legal holds
+      responses:
+        '200':
+          description: Holds
+    post:
+      tags:
+      - Compliance
+      summary: Place a legal hold
+      responses:
+        '201':
+          description: Created
+  /compliance/legal-holds/{id}/release:
+    post:
+      tags:
+      - Compliance
+      summary: Release a legal hold
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Released
+
+  /procurement/outsourced-operations:
+    get:
+      tags:
+      - Procurement
+      summary: List outsourced production operations
+      responses:
+        '200':
+          description: Operations
+  /subcontract-bills:
+    get:
+      tags:
+      - Procurement
+      summary: List subcontract bills
+      responses:
+        '200':
+          description: Bills
+    post:
+      tags:
+      - Procurement
+      summary: Record a subcontract bill
+      responses:
+        '201':
+          description: Created
+  /subcontract-bills/{id}/reconcile:
+    post:
+      tags:
+      - Procurement
+      summary: Reconcile a subcontract bill against accepted quantity and charges
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Reconciliation result
+  /reports/subcontract-quality:
+    get:
+      tags:
+      - Reports
+      summary: Subcontract vendor quality and bill variance
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Report
+
+  /quality/rework-reason-codes:
+    get:
+      tags:
+      - Quality
+      summary: Rework reason codes
+      responses:
+        '200':
+          description: Codes
+  /reports/rework-analytics:
+    get:
+      tags:
+      - Reports
+      summary: Rework cost and root-cause analytics
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Analytics
+
+  /reports/production-at-risk:
+    get:
+      tags:
+      - Reports
+      summary: Overdue work orders, delayed stages and bottlenecks
+      responses:
+        '200':
+          description: Risk report
+
+  /skills:
+    get:
+      tags:
+      - Workforce
+      summary: List skills
+      responses:
+        '200':
+          description: Skills
+    post:
+      tags:
+      - Workforce
+      summary: Create a skill
+      responses:
+        '201':
+          description: Created
+  /workers/{id}/skills:
+    get:
+      tags:
+      - Workforce
+      summary: Worker skill assignments
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Skills
+    put:
+      tags:
+      - Workforce
+      summary: Replace worker skill assignments
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated
+  /workers/{id}/training:
+    get:
+      tags:
+      - Workforce
+      summary: Worker training records
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Training
+    post:
+      tags:
+      - Workforce
+      summary: Record training
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Created
+  /reports/skill-matrix:
+    get:
+      tags:
+      - Reports
+      summary: Worker skill matrix and training coverage
+      responses:
+        '200':
+          description: Matrix
+
+  /worker/attendance:
+    get:
+      tags:
+      - Worker portal
+      summary: Worker's own attendance
+      responses:
+        '200':
+          description: Attendance
+  /worker/payslips:
+    get:
+      tags:
+      - Worker portal
+      summary: Worker's own payslips
+      responses:
+        '200':
+          description: Payslips
+
+  /production/gantt:
+    get:
+      tags:
+      - Production
+      summary: Production Gantt of stages across a date window
+      parameters:
+      - in: query
+        name: from
+        schema:
+          type: string
+          format: date
+      - in: query
+        name: to
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Stages and conflict count
+  /work-order-stages/{id}/schedule:
+    patch:
+      tags:
+      - Production
+      summary: Reschedule a stage with worker/work-center conflict detection
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Scheduled
+        '422':
+          description: Schedule conflict
+
+  /settings/order-approval-rules:
+    get:
+      tags:
+      - Settings
+      summary: Order approval rules
+      responses:
+        '200':
+          description: Rules
+    put:
+      tags:
+      - Settings
+      summary: Save order approval rules
+      responses:
+        '200':
+          description: Saved
+  /orders/{id}/approval:
+    post:
+      tags:
+      - Orders
+      summary: Approve or reject a pending sales order
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Decision recorded
+
+  /units/conversions:
+    get:
+      tags:
+      - Inventory
+      summary: Unit conversion table
+      responses:
+        '200':
+          description: Conversions
+    post:
+      tags:
+      - Inventory
+      summary: Save a unit conversion factor
+      responses:
+        '201':
+          description: Saved
+  /units/conversions/{id}:
+    delete:
+      tags:
+      - Inventory
+      summary: Delete a unit conversion
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /units/convert:
+    get:
+      tags:
+      - Inventory
+      summary: Convert a quantity between units, including inverse and chained paths
+      parameters:
+      - in: query
+        name: from
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: to
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        name: quantity
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Converted quantity
+        '422':
+          description: No conversion path
+
+  /imports/preview:
+    post:
+      tags:
+      - Imports
+      summary: Preview an import file and suggest a guided column mapping
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                type:
+                  type: string
+                file:
+                  type: string
+                  format: binary
+      responses:
+        '200':
+          description:Headers, fields, suggested mapping and sample rows
+  /imports/{id}/rollback:
+    post:
+      tags:
+      - Imports
+      summary: Roll back the entities created by an import job
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Rollback result
+        '422':
+          description: Import cannot be rolled back
+
+  /samples:
+    get:
+      tags:
+      - Samples
+      summary: List sample and development requests
+      parameters:
+      - in: query
+        name: status
+        schema:
+          type: string
+      - in: query
+        name: q
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Samples
+    post:
+      tags:
+      - Samples
+      summary: Create a sample request
+      responses:
+        '201':
+          description: Sample created
+  /samples/{id}:
+    get:
+      tags:
+      - Samples
+      summary: Get a sample with its revisions
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Sample and revisions
+  /samples/{id}/revisions:
+    post:
+      tags:
+      - Samples
+      summary: Start a new sample revision
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Revision created
+  /samples/{id}/submit:
+    post:
+      tags:
+      - Samples
+      summary: Submit the current draft revision for approval
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Submitted
+  /samples/{id}/decision:
+    post:
+      tags:
+      - Samples
+      summary: Approve or reject a submitted sample
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Decision recorded
+
+  /settings/discount-schemes:
+    get:
+      tags:
+      - Settings
+      summary: List order discount schemes
+      responses:
+        '200':
+          description: Schemes
+    post:
+      tags:
+      - Settings
+      summary: Create or update a discount scheme
+      responses:
+        '201':
+          description: Saved
+  /settings/discount-schemes/{id}:
+    delete:
+      tags:
+      - Settings
+      summary: Delete a discount scheme
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+
+  /contractors:
+    get:
+      tags:
+      - Contractors
+      summary: List contractor teams
+      responses:
+        '200':
+          description: Contractors
+    post:
+      tags:
+      - Contractors
+      summary: Create a contractor team
+      responses:
+        '201':
+          description: Contractor created
+  /contractor-outputs:
+    get:
+      tags:
+      - Contractors
+      summary: List contractor output
+      responses:
+        '200':
+          description: Output rows
+    post:
+      tags:
+      - Contractors
+      summary: Record contractor output
+      responses:
+        '201':
+          description: Output recorded
+  /contractor-outputs/{id}/approve:
+    post:
+      tags:
+      - Contractors
+      summary: Approve contractor output for settlement
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Approved
+  /contractor-settlements:
+    get:
+      tags:
+      - Contractors
+      summary: List contractor settlements
+      responses:
+        '200':
+          description: Settlements
+    post:
+      tags:
+      - Contractors
+      summary: Create a settlement from approved output
+      responses:
+        '200':
+          description: Settlement created
+  /contractor-settlements/{id}/action:
+    post:
+      tags:
+      - Contractors
+      summary: Approve or pay a contractor settlement
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Settlement updated
+
+  /settings/subscription/invoices/{id}:
+    get:
+      tags:
+      - Settings
+      summary: Get a tenant subscription invoice
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Subscription invoice
+  /settings/subscription/invoices/{id}/pdf:
+    get:
+      tags:
+      - Settings
+      summary: Download a tenant subscription invoice PDF
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: PDF
+  /settings/subscription/invoices/{id}/email:
+    post:
+      tags:
+      - Settings
+      summary: Queue a tenant subscription invoice email
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '202':
+          description: Email queued
+
+  /platform/tenant-health:
+    get:
+      tags:
+      - Platform
+      summary: Tenant health scores, bands and components
+      responses:
+        '200':
+          description: Health summary and tenants
+  /platform/tenant-health/{id}:
+    get:
+      tags:
+      - Platform
+      summary: Tenant health detail
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Tenant health
+  /platform/tenant-funnel:
+    get:
+      tags:
+      - Platform
+      summary: Tenant onboarding and activation funnel
+      responses:
+        '200':
+          description: Funnel stages
+
+  /settings/usage:
+    get:
+      tags:
+      - Settings
+      summary: Metered usage against plan entitlements
+      responses:
+        '200':
+          description: Usage metrics
+
+  /machines/telemetry:
+    get:
+      tags:
+      - Machines
+      summary: Machine telemetry overview with latest readings and state
+      responses:
+        '200':
+          description: Telemetry overview
+  /machines/{id}/telemetry:
+    get:
+      tags:
+      - Machines
+      summary: Machine telemetry detail, readings, daily rollups and rule
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Machine telemetry
+  /machines/{id}/telemetry-rule:
+    put:
+      tags:
+      - Machines
+      summary: Save machine telemetry thresholds
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Rule saved
+
+  /platform/partners:
+    get:
+      tags:
+      - Platform
+      summary: List reseller and affiliate partners
+      responses:
+        '200':
+          description: Partners
+    post:
+      tags:
+      - Platform
+      summary: Create a partner and referral code
+      responses:
+        '201':
+          description: Partner created
+  /platform/partners/{id}:
+    get:
+      tags:
+      - Platform
+      summary: Partner detail with referrals, commissions and settlements
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Partner detail
+  /platform/partner-commissions:
+    get:
+      tags:
+      - Platform
+      summary: List partner commissions
+      responses:
+        '200':
+          description: Commissions
+  /platform/partner-commissions/accrue:
+    post:
+      tags:
+      - Platform
+      summary: Accrue commissions from paid subscription invoices
+      responses:
+        '200':
+          description: Accrual result
+  /platform/partner-settlements:
+    get:
+      tags:
+      - Platform
+      summary: List partner settlements
+      responses:
+        '200':
+          description: Settlements
+    post:
+      tags:
+      - Platform
+      summary: Create a partner settlement from unsettled commissions
+      responses:
+        '200':
+          description: Settlement created
+  /platform/partner-settlements/{id}/action:
+    post:
+      tags:
+      - Platform
+      summary: Approve or pay a partner settlement
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Settlement updated
+
+  /settings/domains:
+    get:
+      tags:
+      - Settings
+      summary: List tenant custom domains and DNS instructions
+      responses:
+        '200':
+          description: Domains
+    post:
+      tags:
+      - Settings
+      summary: Register a tenant custom domain
+      responses:
+        '201':
+          description: Domain registered
+  /settings/domains/{id}/verify:
+    post:
+      tags:
+      - Settings
+      summary: Verify a tenant custom domain with DNS
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Verification result
+  /settings/domains/{id}:
+    delete:
+      tags:
+      - Settings
+      summary: Delete a tenant custom domain
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /settings/sender-identity:
+    get:
+      tags:
+      - Settings
+      summary: Get tenant sender identity and DNS records
+      responses:
+        '200':
+          description: Sender identity
+    put:
+      tags:
+      - Settings
+      summary: Save tenant sender identity
+      responses:
+        '200':
+          description: Saved
+  /settings/sender-identity/verify:
+    post:
+      tags:
+      - Settings
+      summary: Verify tenant sender identity with DNS
+      responses:
+        '200':
+          description: Verification result
+  /public/resolve-domain:
+    get:
+      tags:
+      - Public
+      summary: Resolve a verified custom domain to a tenant
+      parameters:
+      - in: query
+        name: domain
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Tenant routing information
+        '404':
+          description: Domain not verified
+
+  /public/portal/orders/{orderID}/invoices/{invoiceID}/pdf:
+    get:
+      tags:
+      - Public
+      summary: Download an invoice PDF for a signed-in buyer
+      parameters:
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: invoiceID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: PDF
+        '404':
+          description: Invoice not found for this buyer
+
+  /public/portal/carts:
+    get:
+      tags:
+      - Public
+      summary: List saved buyer carts
+      responses:
+        '200':
+          description: Saved carts
+    post:
+      tags:
+      - Public
+      summary: Create a saved buyer cart
+      responses:
+        '200':
+          description: Cart created
+  /public/portal/carts/{cartID}:
+    get:
+      tags:
+      - Public
+      summary: Get a saved cart with lines
+      parameters:
+      - in: path
+        name: cartID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Saved cart
+    patch:
+      tags:
+      - Public
+      summary: Update a saved cart or replace its lines
+      parameters:
+      - in: path
+        name: cartID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Updated cart
+    delete:
+      tags:
+      - Public
+      summary: Delete a saved cart
+      parameters:
+      - in: path
+        name: cartID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Deleted
+  /public/portal/carts/{cartID}/order:
+    post:
+      tags:
+      - Public
+      summary: Convert a saved cart into a draft order
+      parameters:
+      - in: path
+        name: cartID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '201':
+          description: Draft order created
+  /public/portal/orders/{orderID}/carts:
+    post:
+      tags:
+      - Public
+      summary: Save an existing portal order as a cart
+      parameters:
+      - in: path
+        name: orderID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Cart saved
+
+  /deliveries/{id}/transport:
+    put:
+      tags:
+      - Dispatch
+      summary: Update transporter, vehicle and e-way bill details
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Delivery with transport details
+
+  /support/sla:
+    get:
+      tags:
+      - Support
+      summary: Tenant support SLA summary
+      responses:
+        '200':
+          description: SLA summary
+  /platform/support/sla:
+    get:
+      tags:
+      - Platform
+      summary: Platform-wide support SLA summary
+      responses:
+        '200':
+          description: SLA summary
+
+  /public/storefront/{slug}/account/team/invites/{inviteID}/resend:
+    post:
+      tags:
+      - Public
+      summary: Resend a buyer team invitation
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: inviteID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Invitation resent
+  /public/storefront/{slug}/account/team/invites/{inviteID}:
+    delete:
+      tags:
+      - Public
+      summary: Revoke a pending buyer team invitation
+      parameters:
+      - in: path
+        name: slug
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: inviteID
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: Invitation revoked
+
 components:
   securitySchemes:
     bearerAuth:

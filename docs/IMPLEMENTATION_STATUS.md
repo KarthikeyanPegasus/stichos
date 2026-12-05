@@ -193,6 +193,137 @@ This document maps the implementation to the specification set and records what 
 | Buyer accounts for the storefront with email/password login and per-tenant sessions | Implemented, tested |
 | Buyer order history, order status and line-level order detail | Implemented, tested |
 | Buyer profile name/phone editing | Implemented, tested |
+| Buyer portal order detail with lines, totals, spec and invoice list | Implemented, tested |
+| Storefront product-level images, category and search/sort filters | Implemented, tested |
+| Global workspace search (`/api/v1/search`, ⌘K overlay) | Implemented, tested |
+| Post-setup adoption checklist with next-best actions in Settings | Implemented |
+| Customer PO, delivery address and shipping terms on orders and storefront checkout | Implemented, tested |
+| Duplicate customer PO and overlapping order warnings | Implemented, tested |
+| Buyer forgot/reset password with hashed single-use tokens | Implemented, tested |
+| Retention worker for expired sessions, reset tokens, read notifications and old audit logs | Implemented, tested |
+| Product availability and per-product lead time on the storefront | Implemented, tested |
+| Storefront deposit percentage and hosted deposit link for signed-in buyers | Implemented, tested (requires provider credentials) |
+| Buyer in-app notifications with unread state and order-status feed | Implemented, tested |
+| Company buyer accounts with owner/buyer/viewer roles and team invitations | Implemented, tested |
+| Buyer transactional email outbox/worker with reset, invite and order-status templates | Implemented, tested (SMTP credentials required) |
+| Self-service subscription checkout with coupon pricing, hosted payment and activation | Implemented, tested (provider credentials required) |
+| Subscription invoices, renewal invoices, dunning notices and cancel/resume | Implemented, tested |
+| Copy previous production day onto a new date | Implemented, tested |
+| Worker PIN login, worker sessions and stage assignment | Implemented, tested |
+| Buyer team invitations, resend/revoke and roles | Implemented, tested; delivery requires SMTP |
+| Support SLA tracking and reporting | Implemented, tested |
+| Dispatch transporter and e-way bill details | Implemented, tested; EWB number capture is manual unless GSP auto-generation is configured |
+| Buyer saved carts and draft orders | Implemented, tested |
+| Buyer portal invoice PDF downloads | Implemented, tested |
+| Tenant custom domains and sender identity | Implemented, tested; DNS records and TLS certificates are deployment setup |
+| Partner referrals, commissions and settlements | Implemented, tested |
+| Machine telemetry and IoT thresholds | Implemented, tested |
+| Usage metering and enforcement | Implemented, tested |
+| Tenant health scoring, inactivity alerts and funnel | Implemented, tested |
+| Tenant subscription invoice PDF and email | Implemented, tested |
+| Contractor output and settlement | Implemented, tested |
+| Line/order discounts, schemes, freight and rounding | Implemented, tested |
+| Sample/development tracking with revisions | Implemented, tested |
+| Guided import mapping, preview and rollback | Implemented, tested |
+| Multi-unit conversion UI and calculator | Implemented, tested |
+| Order approval rules and credit-hold enforcement | Implemented, tested |
+| Storefront and portal accessibility fixes/checks | Implemented, verified with `npm run check:storefront-a11y` |
+| Production Gantt and drag scheduling | Implemented, tested |
+| Storefront languages and currencies | Implemented, tested |
+| Worker self-service attendance and payslip summaries | Implemented, tested |
+| Skill matrix and training records | Implemented, tested |
+| Production bottleneck and at-risk alerts | Implemented, tested |
+| Rework cost and root-cause analytics | Implemented, tested |
+| Subcontract bill reconciliation and vendor quality | Implemented, tested |
+| Legal holds and retention pause controls | Implemented, tested |
+| Inspection photo evidence and CAPA | Implemented, tested |
+| RFQs and supplier quote comparison | Implemented, tested |
+| AQL sampling plans and inspection measurements | Implemented, tested |
+| Warehouse bins and directed put-away | Implemented, tested |
+| Landed cost and freight allocation | Implemented, tested |
+| Configurable purchase approval matrix | Implemented, tested |
+| Planned-versus-actual production reporting | Implemented, tested |
+| Mobile-optimised admin tables and forms | Implemented, verified with `npm run check:mobile` |
+| Customer complaints and return analytics | Implemented, tested |
+| Delivery route planning and vehicle allocation | Implemented, tested |
+| Dispatch test certificates and compliance documents | Implemented, tested |
+| Biometric attendance devices and punch import | Implemented, tested |
+| Cycle-count schedules and variance approvals | Implemented, tested |
+| Lot expiry alerts and FEFO issue | Implemented, tested |
+| Purchase returns and supplier debit notes | Implemented, tested |
+| Reorder suggestions and draft PO generation | Implemented, tested |
+| Supplier scorecards (OTIF, rejection, price trend) | Implemented, tested |
+| Customer advances and application to invoices | Implemented, tested |
+| Dunning and payment reminder automation | Implemented, tested (email delivery still needs SMTP) |
+| Multi-country tax regimes (GST, VAT, US sales tax, no tax) | Implemented, tested |
+| Interface localisation (English, Hindi, Tamil, Gujarati) | Implemented, verified with `npm run check:i18n` |
+| Keyboard shortcuts and power-user navigation | Implemented, verified with `npm run check:shortcuts` |
+| Consistent page states, error boundary and offline/reconnect banners | Implemented, verified with `npm run check:states` |
+| Hardware devices, readings and machine/barcode/weighbridge ingest | Implemented, tested |
+| Shopify / WooCommerce order import | Implemented, tested |
+| Courier booking, tracking and webhooks (Shiprocket/Delhivery/generic) | Implemented, tested |
+| Zoho Books / QuickBooks journal connectors | Implemented, tested with fake provider APIs |
+| Two-way Google/Outlook calendar write-back | Implemented, tested |
+| Inbound email/WhatsApp/webhook order channels | Implemented, tested |
+| Industry route templates for knitting/dyeing/stitching | Implemented, tested |
+| Dark mode with system/light/dark toggle and accessibility asset checks | Implemented, verified with `npm run check:a11y` |
+| Payment refunds and partial refunds with provider gate | Implemented, tested |
+| Feature flags with plan/rollout/tenant overrides | Implemented, tested |
+| Profitability drill-down by customer, product line and order | Implemented, tested |
+| Monthly sales budgets with actual-vs-budget/target and forecast | Implemented, tested |
+| Custom report builder with saved/shared reports | Implemented, tested |
+| Multiple invoice templates applied to invoice PDFs | Implemented, tested |
+| Period-over-period anomaly detection report | Implemented, tested |
+| Warehouse NDJSON exports and scheduled export email delivery | Implemented, tested (email needs SMTP) |
+| Multi-currency invoices/receipts with FX rates and realized gain/loss | Implemented, tested |
+| Buyer retention cohorts and repeat-rate report | Implemented, tested |
+| Cash-flow calendar with daily inflow, outflow and cumulative balance | Implemented, tested |
+| Per-user table column preferences and bulk order cancellation | Implemented, tested |
+| Tenant webhook subscriptions with signed delivery, retries and logs | Implemented, tested |
+| Automatic receipt creation and invoice allocation from payment webhooks | Implemented, tested |
+| TDS/TCS rules, invoice TCS, supplier-bill TDS and register | Implemented, tested |
+| Accounting ledger CSV and Tally XML export | Implemented, tested |
+| Bank statement import and reconciliation with receipts/expenses | Implemented, tested |
+| Barcode lookup, Code128 label PDFs and scan-to-issue stock | Implemented, tested |
+| Payroll advances, loans, bonus, deductions, arrears and recovery with net recalculation | Implemented, tested |
+| Payslip PDFs and employee payroll statements | Implemented, tested |
+| Security alert rules/events, platform SIEM export and signed alert webhook | Implemented, tested |
+| Installable PWA with service worker, offline shell and install prompt | Implemented, verified with `npm run check:pwa` |
+| E-invoice/e-way bill provider callback tracking, retry and cancel | Implemented, tested (GSP credentials required for live IRN/EWB) |
+| Plan-level GST on subscription checkouts and renewal invoices with CGST/SGST/IGST split | Implemented, tested |
+| Guided opening balances for stock, receivables and payables | Implemented, tested |
+| Master-data quality dashboard with ten checks | Implemented, tested |
+| In-app help topics, role-based onboarding guides and completion tracking | Implemented, tested |
+| Optional one-click sample customer and order | Implemented, tested |
+| GSTR-3B working summary with ITC offset and CSV export | Implemented, tested |
+| Buyer portal change/cancel requests with staff approve/reject | Implemented, tested |
+| One-click buyer reorder into a new confirmed order | Implemented, tested |
+| Sales targets, rep/territory attribution and commission reporting | Implemented, tested |
+| Order status board with list/board toggle and saved views | Implemented, tested |
+| Shipment tracking events, proof of delivery and packing-list PDF | Implemented, tested |
+| Buyer portal shipment tracking timeline | Implemented, tested |
+| Per-order buyer-supplier messaging in the portal and staff order detail | Implemented, tested |
+| Customer addresses and contacts management | Implemented, tested |
+| Customer communication log with follow-ups | Implemented, tested |
+| Order confirmation PDF and buyer email queue | Implemented, tested (email delivery needs SMTP) |
+| Multi-row production quick grid and transactional bulk endpoint (1–50 rows) | Implemented, tested |
+| Worker offline entry queue with reconnect flush | Implemented (client-side queue) |
+| Worker floor portal at `/worker` with assigned/open stages and production entry | Implemented, tested |
+| Automatic subscription charging with backoff retry, attempt history, manual retry and webhook settlement | Implemented, tested (provider credentials required) |
+| Public status page with component health, active/past incidents and audited updates | Implemented, tested |
+| Platform incident console for publishing incidents and status updates | Implemented, tested |
+| DPA template, versioned acceptance and platform review | Implemented, tested (legal sign-off is an operator task) |
+| Subprocessor disclosure endpoint and documentation | Implemented, tested |
+| DSAR export / anonymise / delete workflow for customers, buyers, workers and staff | Implemented, tested |
+| Trust-centre status with honest SOC 2 `not_certified` state | Implemented, tested |
+| Broader audit coverage: buyer sign-in, staff exports, GSTR-1 export, DPA and DSAR events | Implemented, tested |
+| Support tickets with requester/support threads, priorities, statuses and assignees | Implemented, tested |
+| Platform-wide support queue for Sewio staff | Implemented, tested |
+| Time-boxed, audited platform-admin impersonation with session marker | Implemented, tested |
+| GST tax split (CGST/SGST vs IGST) on invoices | Implemented, tested |
+| GSTR-1 JSON/CSV export with B2B, B2C(S) and HSN sections | Implemented, tested |
+| GST period closing with totals snapshot | Implemented, tested |
+| E-invoice / e-way bill payload preview and submission queue | Implemented with provider credential gate; real IRN/EWB needs a GSP integration |
 | Orders placed while signed in are linked to the buyer's customer record | Implemented, tested |
 | Central buyer portal at `order.<domain>/` with one sign-in across suppliers | Implemented, tested |
 | Combined cross-supplier order history with per-supplier cards and counts | Implemented, tested |

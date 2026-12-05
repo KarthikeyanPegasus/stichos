@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,10 +21,21 @@ import (
 type Worker struct {
 	pool     *pgxpool.Pool
 	interval time.Duration
+	baseURL  string
 }
 
-func NewWorker(pool *pgxpool.Pool) *Worker {
-	return &Worker{pool: pool, interval: 30 * time.Second}
+type WorkerOption func(*Worker)
+
+func WithBaseURL(baseURL string) WorkerOption {
+	return func(w *Worker) { w.baseURL = strings.TrimRight(baseURL, "/") }
+}
+
+func NewWorker(pool *pgxpool.Pool, opts ...WorkerOption) *Worker {
+	worker := &Worker{pool: pool, interval: 30 * time.Second}
+	for _, opt := range opts {
+		opt(worker)
+	}
+	return worker
 }
 
 func (w *Worker) Run(ctx context.Context) {
@@ -48,7 +61,7 @@ func (w *Worker) ProcessOnce(ctx context.Context) error {
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
 	rows, err := tx.Query(ctx, `
-		SELECT id, tenant_id, dataset, format, frequency, created_by
+		SELECT id, tenant_id, dataset, format, frequency, created_by, email::text
 		FROM scheduled_exports
 		WHERE active AND next_run_at <= now()
 		ORDER BY next_run_at
@@ -60,11 +73,12 @@ func (w *Worker) ProcessOnce(ctx context.Context) error {
 	type schedule struct {
 		id, tenantID, dataset, format, frequency string
 		createdBy                                *string
+		email                                    *string
 	}
 	var due []schedule
 	for rows.Next() {
 		var s schedule
-		if err := rows.Scan(&s.id, &s.tenantID, &s.dataset, &s.format, &s.frequency, &s.createdBy); err != nil {
+		if err := rows.Scan(&s.id, &s.tenantID, &s.dataset, &s.format, &s.frequency, &s.createdBy, &s.email); err != nil {
 			rows.Close()
 			return err
 		}
@@ -93,6 +107,19 @@ func (w *Worker) ProcessOnce(ctx context.Context) error {
 				VALUES ($1,$2,'report.export.ready','export_job',$3,$4,$5,'normal')`,
 				s.tenantID, *s.createdBy, exportID, "Scheduled export ready",
 				fmt.Sprintf("%s export is ready: %s", s.dataset, filename)); err != nil {
+				return err
+			}
+		}
+		if s.email != nil && *s.email != "" {
+			payload := map[string]any{
+				"filename": filename, "dataset": s.dataset,
+				"download_url": w.baseURL + "/api/v1/exports/" + exportID + "/download",
+			}
+			raw, _ := json.Marshal(payload)
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO buyer_email_outbox (tenant_id, to_email, template_key, payload)
+				VALUES ($1,$2::citext,'tenant.scheduled_export',$3)`,
+				s.tenantID, *s.email, raw); err != nil {
 				return err
 			}
 		}

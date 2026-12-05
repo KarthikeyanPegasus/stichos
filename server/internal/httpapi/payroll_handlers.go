@@ -29,18 +29,24 @@ type payrollRun struct {
 }
 
 type payrollLine struct {
-	ID            string  `json:"id"`
-	WorkerID      string  `json:"worker_id"`
-	WorkerCode    string  `json:"worker_code"`
-	WorkerName    string  `json:"worker_name"`
-	WageType      string  `json:"wage_type"`
-	Rate          string  `json:"rate"`
-	PaidDays      string  `json:"paid_days"`
-	Hours         string  `json:"hours"`
-	OvertimeHours string  `json:"overtime_hours"`
-	PieceQuantity string  `json:"piece_quantity"`
-	Amount        string  `json:"amount"`
-	Notes         *string `json:"notes,omitempty"`
+	ID              string  `json:"id"`
+	WorkerID        string  `json:"worker_id"`
+	WorkerCode      string  `json:"worker_code"`
+	WorkerName      string  `json:"worker_name"`
+	WageType        string  `json:"wage_type"`
+	Rate            string  `json:"rate"`
+	PaidDays        string  `json:"paid_days"`
+	Hours           string  `json:"hours"`
+	OvertimeHours   string  `json:"overtime_hours"`
+	PieceQuantity   string  `json:"piece_quantity"`
+	BaseAmount      string  `json:"base_amount"`
+	Bonus           string  `json:"bonus"`
+	Deductions      string  `json:"deductions"`
+	Arrears         string  `json:"arrears"`
+	AdvanceRecovery string  `json:"advance_recovery"`
+	LoanRepayment   string  `json:"loan_repayment"`
+	Amount          string  `json:"amount"`
+	Notes           *string `json:"notes,omitempty"`
 }
 
 func (a *API) handleCreatePayrollRun(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -162,8 +168,8 @@ func (a *API) handleCreatePayrollRun(w http.ResponseWriter, r *http.Request, p i
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO payroll_lines
 					(tenant_id, run_id, worker_id, worker_name, wage_type, rate, paid_days, hours,
-					 overtime_hours, piece_quantity, amount)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+					 overtime_hours, piece_quantity, base_amount, amount)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)`,
 				tenantID, runID, l.workerID, l.name, l.wageType, l.rate, l.days,
 				l.hours, l.overtime, l.piece, l.amount); err != nil {
 				return err
@@ -222,7 +228,8 @@ func (a *API) loadPayrollRun(r *http.Request, tenantID, id string) (payrollRun, 
 	rows, err := a.pool.Query(r.Context(), `
 		SELECT l.id, l.worker_id, w.worker_code, l.worker_name, l.wage_type, l.rate::text,
 		       l.paid_days::text, l.hours::text, l.overtime_hours::text, l.piece_quantity::text,
-		       l.amount::text, l.notes
+		       l.base_amount::text, l.bonus::text, l.deductions::text, l.arrears::text,
+		       l.advance_recovery::text, l.loan_repayment::text, l.amount::text, l.notes
 		FROM payroll_lines l
 		JOIN workers w ON w.tenant_id=l.tenant_id AND w.id=l.worker_id
 		WHERE l.tenant_id=$1 AND l.run_id=$2 ORDER BY l.worker_name`, tenantID, id)
@@ -233,7 +240,8 @@ func (a *API) loadPayrollRun(r *http.Request, tenantID, id string) (payrollRun, 
 	for rows.Next() {
 		var l payrollLine
 		if err := rows.Scan(&l.ID, &l.WorkerID, &l.WorkerCode, &l.WorkerName, &l.WageType, &l.Rate,
-			&l.PaidDays, &l.Hours, &l.OvertimeHours, &l.PieceQuantity, &l.Amount, &l.Notes); err != nil {
+			&l.PaidDays, &l.Hours, &l.OvertimeHours, &l.PieceQuantity, &l.BaseAmount, &l.Bonus,
+			&l.Deductions, &l.Arrears, &l.AdvanceRecovery, &l.LoanRepayment, &l.Amount, &l.Notes); err != nil {
 			return run, err
 		}
 		run.Lines = append(run.Lines, l)

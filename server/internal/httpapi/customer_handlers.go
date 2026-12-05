@@ -14,6 +14,7 @@ import (
 	"github.com/sewio/sewio/internal/audit"
 	"github.com/sewio/sewio/internal/database"
 	"github.com/sewio/sewio/internal/identity"
+	"github.com/sewio/sewio/internal/metering"
 	"github.com/sewio/sewio/internal/numbering"
 )
 
@@ -148,6 +149,10 @@ func (a *API) handleCreateCustomer(w http.ResponseWriter, r *http.Request, p ide
 		return
 	}
 	if !requirePermission(w, r, p, "customers.create") {
+		return
+	}
+	if err := a.checkUsageEntitlement(r.Context(), p.ActiveTenant.ID, metering.Records, 1); err != nil {
+		a.fail(w, r, err)
 		return
 	}
 	var req customerCreateRequest

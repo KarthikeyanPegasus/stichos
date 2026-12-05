@@ -18,6 +18,7 @@ type Message struct {
 	Subject   string
 	Body      string
 	Reference string
+	From      string
 }
 
 // Sender is a notification channel provider adapter.
@@ -45,8 +46,12 @@ func (e *EmailSMTP) Send(ctx context.Context, message Message) (string, error) {
 		port = "587"
 	}
 	subject := strings.NewReplacer("\r", " ", "\n", " ").Replace(message.Subject)
+	headerFrom := e.From
+	if strings.TrimSpace(message.From) != "" {
+		headerFrom = message.From
+	}
 	headers := []string{
-		"From: " + e.From,
+		"From: " + headerFrom,
 		"To: " + message.To,
 		"Subject: " + subject,
 		"MIME-Version: 1.0",

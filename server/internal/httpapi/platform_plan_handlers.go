@@ -23,7 +23,7 @@ func (a *API) handlePlatformListPlans(w http.ResponseWriter, r *http.Request, p 
 	}
 	rows, err := a.pool.Query(r.Context(), `
 		SELECT id, code, name, COALESCE(description,''), status, billing_interval, price::text,
-		       currency, trial_days, created_at
+		       currency, trial_days, tax_rate::text, hsn_sac, created_at
 		FROM plans ORDER BY price, code`)
 	if err != nil {
 		a.fail(w, r, err)
@@ -32,11 +32,11 @@ func (a *API) handlePlatformListPlans(w http.ResponseWriter, r *http.Request, p 
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, code, name, description, status, interval, price, currency string
+		var id, code, name, description, status, interval, price, currency, taxRate, hsnSac string
 		var trialDays int
 		var createdAt interface{}
 		if err := rows.Scan(&id, &code, &name, &description, &status, &interval, &price, &currency,
-			&trialDays, &createdAt); err != nil {
+			&trialDays, &taxRate, &hsnSac, &createdAt); err != nil {
 			a.fail(w, r, err)
 			return
 		}
@@ -64,6 +64,7 @@ func (a *API) handlePlatformListPlans(w http.ResponseWriter, r *http.Request, p 
 		entRows.Close()
 		out = append(out, map[string]any{"id": id, "code": code, "name": name, "description": description,
 			"status": status, "billing_interval": interval, "price": price, "currency": currency,
+			"tax_rate": taxRate, "hsn_sac": hsnSac,
 			"trial_days": trialDays, "created_at": createdAt, "entitlements": entitlements})
 	}
 	writeData(w, http.StatusOK, out, nil)
@@ -81,6 +82,8 @@ func (a *API) handlePlatformCreatePlan(w http.ResponseWriter, r *http.Request, p
 		Currency        string `json:"currency"`
 		TrialDays       int    `json:"trial_days"`
 		BillingInterval string `json:"billing_interval"`
+		TaxRate         string `json:"tax_rate"`
+		HSNCode         string `json:"hsn_sac"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		a.fail(w, r, err)
@@ -115,12 +118,24 @@ func (a *API) handlePlatformCreatePlan(w http.ResponseWriter, r *http.Request, p
 		a.fail(w, r, invalid("billing_interval", "INVALID", "Billing interval must be monthly or yearly."))
 		return
 	}
+	taxRate := decimal.NewFromInt(18)
+	if strings.TrimSpace(req.TaxRate) != "" {
+		var err error
+		taxRate, err = parseDecimal(req.TaxRate, "tax_rate", decimal.Zero, decimal.NewFromInt(100), true)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+	}
+	if req.HSNCode == "" {
+		req.HSNCode = "998314"
+	}
 	var id string
 	if err := a.pool.QueryRow(r.Context(), `
-		INSERT INTO plans (code, name, description, price, currency, trial_days, billing_interval)
-		VALUES ($1,$2,NULLIF($3,''),$4,$5,$6,$7) RETURNING id`,
+		INSERT INTO plans (code, name, description, price, currency, trial_days, billing_interval, tax_rate, hsn_sac)
+		VALUES ($1,$2,NULLIF($3,''),$4,$5,$6,$7,$8,$9) RETURNING id`,
 		req.Code, req.Name, strings.TrimSpace(req.Description), price.StringFixed(4), req.Currency,
-		req.TrialDays, req.BillingInterval).Scan(&id); err != nil {
+		req.TrialDays, req.BillingInterval, taxRate.StringFixed(2), req.HSNCode).Scan(&id); err != nil {
 		if strings.Contains(err.Error(), "23505") {
 			a.fail(w, r, invalid("code", "EXISTS", "A plan with this code already exists."))
 			return
@@ -143,6 +158,8 @@ func (a *API) handlePlatformUpdatePlan(w http.ResponseWriter, r *http.Request, p
 		TrialDays       *int   `json:"trial_days"`
 		Status          string `json:"status"`
 		BillingInterval string `json:"billing_interval"`
+		TaxRate         string `json:"tax_rate"`
+		HSNCode         string `json:"hsn_sac"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		a.fail(w, r, err)
@@ -169,14 +186,26 @@ func (a *API) handlePlatformUpdatePlan(w http.ResponseWriter, r *http.Request, p
 		a.fail(w, r, invalid("billing_interval", "INVALID", "Billing interval must be monthly or yearly."))
 		return
 	}
+	var taxRate *string
+	if strings.TrimSpace(req.TaxRate) != "" {
+		d, err := parseDecimal(req.TaxRate, "tax_rate", decimal.Zero, decimal.NewFromInt(100), true)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		value := d.StringFixed(2)
+		taxRate = &value
+	}
 	tag, err := a.pool.Exec(r.Context(), `
 		UPDATE plans SET name=COALESCE(NULLIF($2,''),name),
 		       description=CASE WHEN $3='' THEN description ELSE $3 END,
 		       price=$4, trial_days=COALESCE($5,trial_days),
 		       status=COALESCE(NULLIF($6,''),status),
-		       billing_interval=COALESCE(NULLIF($7,''),billing_interval), updated_at=now()
+		       billing_interval=COALESCE(NULLIF($7,''),billing_interval),
+		       tax_rate=COALESCE($8::numeric,tax_rate),
+		       hsn_sac=COALESCE(NULLIF($9,''),hsn_sac), updated_at=now()
 		WHERE id=$1`, id, strings.TrimSpace(req.Name), strings.TrimSpace(req.Description), price,
-		req.TrialDays, req.Status, req.BillingInterval)
+		req.TrialDays, req.Status, req.BillingInterval, taxRate, req.HSNCode)
 	if err != nil {
 		a.fail(w, r, err)
 		return

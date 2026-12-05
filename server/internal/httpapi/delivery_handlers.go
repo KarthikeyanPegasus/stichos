@@ -24,23 +24,38 @@ type deliveryLine struct {
 }
 
 type delivery struct {
-	ID             string         `json:"id"`
-	DeliveryNumber string         `json:"delivery_number"`
-	OrderID        string         `json:"order_id"`
-	OrderNumber    string         `json:"order_number"`
-	CustomerName   string         `json:"customer_name"`
-	DeliveryDate   string         `json:"delivery_date"`
-	Status         string         `json:"status"`
-	Carrier        *string        `json:"carrier,omitempty"`
-	TrackingNumber *string        `json:"tracking_number,omitempty"`
-	Notes          *string        `json:"notes,omitempty"`
-	CreatedAt      time.Time      `json:"created_at"`
-	Lines          []deliveryLine `json:"lines,omitempty"`
+	ID                string         `json:"id"`
+	DeliveryNumber    string         `json:"delivery_number"`
+	OrderID           string         `json:"order_id"`
+	OrderNumber       string         `json:"order_number"`
+	CustomerName      string         `json:"customer_name"`
+	DeliveryDate      string         `json:"delivery_date"`
+	Status            string         `json:"status"`
+	Carrier           *string        `json:"carrier,omitempty"`
+	TrackingNumber    *string        `json:"tracking_number,omitempty"`
+	TransporterName   *string        `json:"transporter_name,omitempty"`
+	TransporterGSTIN  *string        `json:"transporter_gstin,omitempty"`
+	TransporterID     *string        `json:"transporter_id,omitempty"`
+	TransporterPhone  *string        `json:"transporter_phone,omitempty"`
+	VehicleNumber     *string        `json:"vehicle_number,omitempty"`
+	TransportMode     string         `json:"transport_mode"`
+	TransportDistance *int           `json:"transport_distance_km,omitempty"`
+	EWayBillNumber    *string        `json:"eway_bill_number,omitempty"`
+	EWayBillDate      *string        `json:"eway_bill_date,omitempty"`
+	EWayValidUntil    *time.Time     `json:"eway_valid_until,omitempty"`
+	EWayStatus        string         `json:"eway_status"`
+	Notes             *string        `json:"notes,omitempty"`
+	CreatedAt         time.Time      `json:"created_at"`
+	Lines             []deliveryLine `json:"lines,omitempty"`
 }
 
 const deliverySelect = `
 	SELECT d.id, d.delivery_number, d.order_id, o.order_number, c.name,
-	       d.delivery_date::text, d.status, d.carrier, d.tracking_number, d.notes, d.created_at
+	       d.delivery_date::text, d.status, d.carrier, d.tracking_number,
+	       d.transporter_name, d.transporter_gstin, d.transporter_id, d.transporter_phone,
+	       d.vehicle_number, d.transport_mode, d.transport_distance_km,
+	       d.eway_bill_number, d.eway_bill_date::text, d.eway_valid_until, d.eway_status,
+	       d.notes, d.created_at
 	FROM deliveries d
 	JOIN sales_orders o ON o.tenant_id = d.tenant_id AND o.id = d.order_id
 	JOIN customers c ON c.tenant_id = o.tenant_id AND c.id = o.customer_id`
@@ -48,7 +63,11 @@ const deliverySelect = `
 func scanDelivery(row rowScanner) (delivery, error) {
 	var d delivery
 	err := row.Scan(&d.ID, &d.DeliveryNumber, &d.OrderID, &d.OrderNumber, &d.CustomerName,
-		&d.DeliveryDate, &d.Status, &d.Carrier, &d.TrackingNumber, &d.Notes, &d.CreatedAt)
+		&d.DeliveryDate, &d.Status, &d.Carrier, &d.TrackingNumber,
+		&d.TransporterName, &d.TransporterGSTIN, &d.TransporterID, &d.TransporterPhone,
+		&d.VehicleNumber, &d.TransportMode, &d.TransportDistance,
+		&d.EWayBillNumber, &d.EWayBillDate, &d.EWayValidUntil, &d.EWayStatus,
+		&d.Notes, &d.CreatedAt)
 	return d, err
 }
 
@@ -84,12 +103,22 @@ type deliveryLineInput struct {
 }
 
 type deliveryCreateRequest struct {
-	OrderID        string              `json:"order_id"`
-	DeliveryDate   string              `json:"delivery_date"`
-	Carrier        string              `json:"carrier"`
-	TrackingNumber string              `json:"tracking_number"`
-	Notes          string              `json:"notes"`
-	Lines          []deliveryLineInput `json:"lines"`
+	OrderID           string              `json:"order_id"`
+	DeliveryDate      string              `json:"delivery_date"`
+	Carrier           string              `json:"carrier"`
+	TrackingNumber    string              `json:"tracking_number"`
+	TransporterName   string              `json:"transporter_name"`
+	TransporterGSTIN  string              `json:"transporter_gstin"`
+	TransporterID     string              `json:"transporter_id"`
+	TransporterPhone  string              `json:"transporter_phone"`
+	VehicleNumber     string              `json:"vehicle_number"`
+	TransportMode     string              `json:"transport_mode"`
+	TransportDistance string              `json:"transport_distance_km"`
+	EWayBillNumber    string              `json:"eway_bill_number"`
+	EWayBillDate      string              `json:"eway_bill_date"`
+	EWayStatus        string              `json:"eway_status"`
+	Notes             string              `json:"notes"`
+	Lines             []deliveryLineInput `json:"lines"`
 }
 
 func (a *API) handleCreateDelivery(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -119,6 +148,20 @@ func (a *API) handleCreateDelivery(w http.ResponseWriter, r *http.Request, p ide
 		return
 	}
 
+	if len(req.TransporterName) > 160 || len(req.VehicleNumber) > 40 || len(req.TransporterPhone) > 32 {
+		a.fail(w, r, invalid("transporter_name", "TOO_LONG", "Transporter details are too long."))
+		return
+	}
+	if req.TransporterGSTIN != "" && !gstinPattern.MatchString(strings.ToUpper(strings.TrimSpace(req.TransporterGSTIN))) {
+		a.fail(w, r, invalid("transporter_gstin", "INVALID", "Transporter GSTIN is invalid."))
+		return
+	}
+	transportMode, distance, ewayStatus, ewayDate, err := normalizeTransport(req.TransportMode,
+		req.TransportDistance, req.EWayStatus, req.EWayBillNumber, req.EWayBillDate)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
 	tenantID := p.ActiveTenant.ID
 	var orderStatus string
 	var orderReceived time.Time
@@ -187,10 +230,17 @@ func (a *API) handleCreateDelivery(w http.ResponseWriter, r *http.Request, p ide
 		deliveryNumber = number
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO deliveries
-				(tenant_id, delivery_number, order_id, delivery_date, status, carrier, tracking_number, notes, created_by)
-			VALUES ($1,$2,$3,$4,'planned',$5,$6,$7,$8)
+				(tenant_id, delivery_number, order_id, delivery_date, status, carrier, tracking_number,
+				 transporter_name, transporter_gstin, transporter_id, transporter_phone, vehicle_number,
+				 transport_mode, transport_distance_km, eway_bill_number, eway_bill_date,
+				 eway_status, notes, created_by)
+			VALUES ($1,$2,$3,$4,'planned',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 			RETURNING id`, tenantID, number, req.OrderID, date,
-			nullIfEmpty(req.Carrier), nullIfEmpty(req.TrackingNumber), nullIfEmpty(req.Notes), p.User.ID,
+			nullIfEmpty(req.Carrier), nullIfEmpty(req.TrackingNumber),
+			nullIfEmpty(req.TransporterName), nullIfEmpty(strings.ToUpper(req.TransporterGSTIN)),
+			nullIfEmpty(req.TransporterID), nullIfEmpty(req.TransporterPhone), nullIfEmpty(req.VehicleNumber),
+			transportMode, distance, nullIfEmpty(req.EWayBillNumber), ewayDate, ewayStatus,
+			nullIfEmpty(req.Notes), p.User.ID,
 		).Scan(&deliveryID); err != nil {
 			return err
 		}
@@ -306,7 +356,14 @@ func (a *API) handleDeliverDelivery(w http.ResponseWriter, r *http.Request, p id
 			return invalid("status", "INVALID_TRANSITION", "A cancelled delivery cannot be delivered.")
 		}
 		if _, err := tx.Exec(r.Context(), `
-			UPDATE deliveries SET status = 'delivered' WHERE tenant_id = $1 AND id = $2`, tenantID, id); err != nil {
+			UPDATE deliveries SET status='delivered', delivered_at=COALESCE(delivered_at, now()),
+			       dispatched_at=COALESCE(dispatched_at, now())
+			WHERE tenant_id = $1 AND id = $2`, tenantID, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO delivery_events (tenant_id, delivery_id, status, note, created_by)
+			VALUES ($1,$2,'delivered','Delivery marked delivered',$3)`, tenantID, id, p.User.ID); err != nil {
 			return err
 		}
 
@@ -391,7 +448,15 @@ func (a *API) updateDeliveryStatus(w http.ResponseWriter, r *http.Request, p ide
 	}
 	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(r.Context(), `
-			UPDATE deliveries SET status = $3 WHERE tenant_id = $1 AND id = $2`, tenantID, id, next); err != nil {
+			UPDATE deliveries SET status = $3::text,
+			       dispatched_at = CASE WHEN $3::text='dispatched' THEN COALESCE(dispatched_at, now()) ELSE dispatched_at END
+			WHERE tenant_id = $1 AND id = $2`, tenantID, id, next); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(r.Context(), `
+			INSERT INTO delivery_events (tenant_id, delivery_id, status, note, created_by)
+			VALUES ($1,$2,$3,$4,$5)`, tenantID, id,
+			"in_transit", "Delivery marked dispatched", p.User.ID); err != nil {
 			return err
 		}
 		return audit.Record(r.Context(), tx, audit.Entry{
@@ -405,6 +470,132 @@ func (a *API) updateDeliveryStatus(w http.ResponseWriter, r *http.Request, p ide
 		a.fail(w, r, err)
 		return
 	}
+	d, err := a.loadDelivery(r.Context(), tenantID, id)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	writeData(w, http.StatusOK, d, nil)
+}
+
+func normalizeTransport(mode, distanceRaw, ewayStatus, ewayNumber, ewayDate string) (string, any, string, any, error) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = "road"
+	}
+	switch mode {
+	case "road", "rail", "air", "ship", "pipeline", "other":
+	default:
+		return "", nil, "", nil, invalid("transport_mode", "INVALID", "Transport mode must be road, rail, air, ship, pipeline or other.")
+	}
+	var distance any
+	if strings.TrimSpace(distanceRaw) != "" {
+		parsed, err := parseDecimal(distanceRaw, "transport_distance_km", decimal.Zero, decimal.NewFromInt(100000), true)
+		if err != nil {
+			return "", nil, "", nil, err
+		}
+		distance = parsed.IntPart()
+	}
+	ewayStatus = strings.ToLower(strings.TrimSpace(ewayStatus))
+	if ewayStatus == "" {
+		if strings.TrimSpace(ewayNumber) != "" {
+			ewayStatus = "generated"
+		} else {
+			ewayStatus = "not_required"
+		}
+	}
+	switch ewayStatus {
+	case "not_required", "pending", "generated", "cancelled":
+	default:
+		return "", nil, "", nil, invalid("eway_status", "INVALID", "E-way status must be not_required, pending, generated or cancelled.")
+	}
+	if ewayStatus == "generated" && strings.TrimSpace(ewayNumber) == "" {
+		return "", nil, "", nil, invalid("eway_bill_number", "REQUIRED", "Enter the e-way bill number when status is generated.")
+	}
+	var ewayDateAny any
+	if strings.TrimSpace(ewayDate) != "" {
+		parsed, err := time.Parse("2006-01-02", strings.TrimSpace(ewayDate))
+		if err != nil {
+			return "", nil, "", nil, invalid("eway_bill_date", "INVALID", "E-way bill date must be YYYY-MM-DD.")
+		}
+		ewayDateAny = parsed.Format("2006-01-02")
+	}
+	return mode, distance, ewayStatus, ewayDateAny, nil
+}
+
+func (a *API) handleUpdateDeliveryTransport(w http.ResponseWriter, r *http.Request, p identity.Principal) {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "dispatch.edit") {
+		return
+	}
+	id := r.PathValue("id")
+	if _, err := uuid.Parse(id); err != nil {
+		a.fail(w, r, errNotFound)
+		return
+	}
+	var req struct {
+		Carrier           string `json:"carrier"`
+		TransporterName   string `json:"transporter_name"`
+		TransporterGSTIN  string `json:"transporter_gstin"`
+		TransporterID     string `json:"transporter_id"`
+		TransporterPhone  string `json:"transporter_phone"`
+		VehicleNumber     string `json:"vehicle_number"`
+		TransportMode     string `json:"transport_mode"`
+		TransportDistance string `json:"transport_distance_km"`
+		EWayBillNumber    string `json:"eway_bill_number"`
+		EWayBillDate      string `json:"eway_bill_date"`
+		EWayStatus        string `json:"eway_status"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if len(req.Carrier) > 160 || len(req.TransporterName) > 160 || len(req.VehicleNumber) > 40 ||
+		len(req.TransporterPhone) > 32 {
+		a.fail(w, r, invalid("transport", "TOO_LONG", "Transport details are too long."))
+		return
+	}
+	if req.TransporterGSTIN != "" && !gstinPattern.MatchString(strings.ToUpper(strings.TrimSpace(req.TransporterGSTIN))) {
+		a.fail(w, r, invalid("transporter_gstin", "INVALID", "Transporter GSTIN is invalid."))
+		return
+	}
+	mode, distance, ewayStatus, ewayDate, err := normalizeTransport(req.TransportMode,
+		req.TransportDistance, req.EWayStatus, req.EWayBillNumber, req.EWayBillDate)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	tenantID := p.ActiveTenant.ID
+	var ewayValid any
+	if ewayStatus == "generated" {
+		ewayValid = time.Now().Add(24 * time.Hour)
+	}
+	tag, err := a.pool.Exec(r.Context(), `
+		UPDATE deliveries SET carrier=NULLIF($3,''), transporter_name=NULLIF($4,''),
+		  transporter_gstin=NULLIF($5,''), transporter_id=NULLIF($6,''), transporter_phone=NULLIF($7,''),
+		  vehicle_number=NULLIF($8,''), transport_mode=$9, transport_distance_km=$10,
+		  eway_bill_number=NULLIF($11,''), eway_bill_date=$12, eway_status=$13::varchar,
+		  eway_valid_until=CASE WHEN $13::text='generated' THEN COALESCE($14, now()+interval '24 hours') ELSE NULL END,
+		  updated_at=now()
+		WHERE tenant_id=$1 AND id=$2`, tenantID, id, strings.TrimSpace(req.Carrier),
+		strings.TrimSpace(req.TransporterName), strings.ToUpper(strings.TrimSpace(req.TransporterGSTIN)),
+		strings.TrimSpace(req.TransporterID), strings.TrimSpace(req.TransporterPhone),
+		strings.TrimSpace(req.VehicleNumber), mode, distance, strings.TrimSpace(req.EWayBillNumber),
+		ewayDate, ewayStatus, ewayValid)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		a.fail(w, r, errNotFound)
+		return
+	}
+	_ = audit.Record(r.Context(), a.pool, audit.Entry{
+		TenantID: &tenantID, ActorUserID: &p.User.ID,
+		Action: "delivery.transport_updated", EntityType: "delivery", EntityID: &id,
+		After: map[string]any{"transporter_name": req.TransporterName, "vehicle_number": req.VehicleNumber,
+			"eway_bill_number": req.EWayBillNumber, "eway_status": ewayStatus},
+		CorrelationID: correlationID(r.Context()),
+	})
 	d, err := a.loadDelivery(r.Context(), tenantID, id)
 	if err != nil {
 		a.fail(w, r, err)

@@ -22,7 +22,7 @@ func TestCustomerPortalRegisterLoginAndOrders(t *testing.T) {
 		"enabled": true, "ordering_enabled": true, "headline": "Order from Portal Works",
 		"accent_color": "#0071e3", "background_color": "#f5f5f7", "surface_color": "#ffffff",
 		"text_color": "#1d1d1f", "font_family": "system", "corner_radius": 14,
-		"min_order_value": "0", "lead_time_days": 7,
+		"min_order_value": "0", "lead_time_days": 7, "deposit_percent": 10,
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("save storefront: %d %s", resp.StatusCode, body)
@@ -151,6 +151,101 @@ func TestCustomerPortalRegisterLoginAndOrders(t *testing.T) {
 		t.Fatalf("session after logout = %d, want 401", resp.StatusCode)
 	}
 
+	// Re-authenticate after the logout assertion above.
+	resp, body = env.do(t, http.MethodPost, "/api/v1/public/storefront/"+slug+"/account/login", "", map[string]any{
+		"email": "meena@portal.test", "password": "SuperSecret123",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("re-login: %d %s", resp.StatusCode, body)
+	}
+	for _, cookie := range resp.Cookies() {
+		if cookie.Name == customerSessionCookie {
+			customerToken = cookie.Value
+		}
+	}
+
+	// The order status trigger queues buyer email as well as in-app notifications.
+	var statusEmails int
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT count(*) FROM buyer_email_outbox
+		WHERE tenant_id = $1 AND template_key = 'buyer.order_status'`, tenantID).Scan(&statusEmails); err != nil {
+		t.Fatalf("status email outbox: %v", err)
+	}
+	if statusEmails == 0 {
+		t.Fatal("no buyer order-status email queued")
+	}
+
+	// Buyer in-app notifications are created by the order status trigger.
+	resp, body = env.do(t, http.MethodGet, "/api/v1/public/storefront/"+slug+"/account/notifications", customerToken, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Order ORD-") {
+		t.Fatalf("buyer notifications: %d %s", resp.StatusCode, body)
+	}
+	resp, body = env.do(t, http.MethodPost, "/api/v1/public/storefront/"+slug+"/account/notifications/read", customerToken, map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("mark notifications read: %d %s", resp.StatusCode, body)
+	}
+	resp, body = env.do(t, http.MethodGet, "/api/v1/public/storefront/"+slug+"/account/notifications", customerToken, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"read_at"`) {
+		t.Fatalf("notifications not marked read: %d %s", resp.StatusCode, body)
+	}
+
+	// Company team: owner invites and removes a buyer account.
+	resp, body = env.do(t, http.MethodGet, "/api/v1/public/storefront/"+slug+"/account/team", customerToken, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"role":"owner"`) {
+		t.Fatalf("team list: %d %s", resp.StatusCode, body)
+	}
+	resp, body = env.do(t, http.MethodPost, "/api/v1/public/storefront/"+slug+"/account/team/invite", customerToken, map[string]any{
+		"email": "teammate@portal.test", "display_name": "Teammate", "role": "buyer",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("team invite: %d %s", resp.StatusCode, body)
+	}
+	var inviteOutbox int
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT count(*) FROM buyer_email_outbox
+		WHERE tenant_id = $1 AND template_key = 'buyer.team_invite' AND to_email = 'teammate@portal.test'`,
+		tenantID).Scan(&inviteOutbox); err != nil {
+		t.Fatalf("invite outbox: %v", err)
+	}
+	if inviteOutbox != 1 {
+		t.Fatalf("invite outbox rows = %d", inviteOutbox)
+	}
+	var inviteOut struct {
+		Data struct {
+			InviteToken string `json:"invite_token"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(body, &inviteOut)
+	if inviteOut.Data.InviteToken == "" {
+		t.Fatal("dev invite token missing")
+	}
+	resp, body = env.do(t, http.MethodPost, "/api/v1/public/storefront/"+slug+"/account/accept-invite", "", map[string]any{
+		"token": inviteOut.Data.InviteToken, "name": "Teammate", "password": "TeammatePass123",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("accept invite: %d %s", resp.StatusCode, body)
+	}
+	var teammate struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(body, &teammate)
+	resp, body = env.do(t, http.MethodGet, "/api/v1/public/storefront/"+slug+"/account/team", customerToken, nil)
+	if !strings.Contains(string(body), "teammate@portal.test") {
+		t.Fatalf("teammate missing from team: %d %s", resp.StatusCode, body)
+	}
+	resp, body = env.do(t, http.MethodDelete, "/api/v1/public/storefront/"+slug+"/account/team/"+teammate.Data.ID, customerToken, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("remove teammate: %d %s", resp.StatusCode, body)
+	}
+
+	// A deposit link requires an enabled payment provider; none is configured here.
+	resp, body = env.do(t, http.MethodPost, "/api/v1/public/storefront/"+slug+"/account/orders/"+orderOut.Data.ID+"/deposit-link", customerToken, map[string]any{})
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("deposit without provider = %d, want 422: %s", resp.StatusCode, body)
+	}
+
 	// The same credentials work on the central portal and show the supplier and order.
 	resp, body = env.do(t, http.MethodPost, "/api/v1/public/portal/login", "", map[string]any{
 		"email": "meena@portal.test", "password": "SuperSecret123",
@@ -174,6 +269,10 @@ func TestCustomerPortalRegisterLoginAndOrders(t *testing.T) {
 	resp, body = env.do(t, http.MethodGet, "/api/v1/public/portal/orders", portalToken, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "ORD-") || !strings.Contains(string(body), `"supplier_slug":"`+slug+`"`) {
 		t.Fatalf("portal orders: %d %s", resp.StatusCode, body)
+	}
+	resp, body = env.do(t, http.MethodGet, "/api/v1/public/portal/orders/"+orderOut.Data.ID, portalToken, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "Portal Jersey") || !strings.Contains(string(body), `"invoices"`) {
+		t.Fatalf("portal order detail: %d %s", resp.StatusCode, body)
 	}
 	resp, body = env.do(t, http.MethodPost, "/api/v1/public/portal/logout", portalToken, map[string]any{})
 	if resp.StatusCode != http.StatusOK {

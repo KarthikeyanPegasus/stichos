@@ -10,6 +10,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/sewio/sewio/internal/audit"
+	"github.com/sewio/sewio/internal/auth"
 	"github.com/sewio/sewio/internal/database"
 	"github.com/sewio/sewio/internal/identity"
 	"github.com/sewio/sewio/internal/numbering"
@@ -75,10 +76,15 @@ type workerRequest struct {
 	JoiningDate    string `json:"joining_date"`
 	Status         string `json:"status"`
 	Notes          string `json:"notes"`
+	PIN            string `json:"pin"`
 }
 
 func validateWorker(req *workerRequest) error {
 	req.Name = strings.TrimSpace(req.Name)
+	req.PIN = strings.TrimSpace(req.PIN)
+	if req.PIN != "" && (len(req.PIN) < 4 || len(req.PIN) > 12) {
+		return invalid("pin", "OUT_OF_RANGE", "Worker PIN must be between 4 and 12 characters.")
+	}
 	if req.Name == "" || len(req.Name) > 160 {
 		return invalid("name", "REQUIRED", "Worker name is required.")
 	}
@@ -142,12 +148,20 @@ func (a *API) handleCreateWorker(w http.ResponseWriter, r *http.Request, p ident
 			}
 			joining = &d
 		}
+		var pinHash *string
+		if req.PIN != "" {
+			hash, err := auth.HashPassword(req.PIN)
+			if err != nil {
+				return err
+			}
+			pinHash = &hash
+		}
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO workers
-				(tenant_id, worker_code, name, phone, employment_type, wage_type, rate, joining_date, status, notes)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+				(tenant_id, worker_code, name, phone, employment_type, wage_type, rate, joining_date, status, notes, pin_hash)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`,
 			tenantID, code, req.Name, nullIfEmpty(req.Phone), req.EmploymentType, req.WageType,
-			req.Rate, joining, req.Status, nullIfEmpty(req.Notes)).Scan(&id); err != nil {
+			req.Rate, joining, req.Status, nullIfEmpty(req.Notes), pinHash).Scan(&id); err != nil {
 			return err
 		}
 		return audit.Record(r.Context(), tx, audit.Entry{
@@ -214,12 +228,22 @@ func (a *API) handleUpdateWorker(w http.ResponseWriter, r *http.Request, p ident
 	var wk worker
 	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		var err error
+		var pinHash *string
+		if req.PIN != "" {
+			hash, err := auth.HashPassword(req.PIN)
+			if err != nil {
+				return err
+			}
+			pinHash = &hash
+		}
 		wk, err = scanWorker(tx.QueryRow(r.Context(), `
 			UPDATE workers SET name=$3, phone=$4, employment_type=$5, wage_type=$6, rate=$7,
-			 status=$8, notes=$9, version=version+1
+			 status=$8, notes=$9,
+			 pin_hash=CASE WHEN $10::text IS NULL THEN pin_hash ELSE $10 END,
+			 version=version+1
 			WHERE tenant_id=$1 AND id=$2 RETURNING `+workerColumns,
 			p.ActiveTenant.ID, id, req.Name, nullIfEmpty(req.Phone), req.EmploymentType,
-			req.WageType, req.Rate, req.Status, nullIfEmpty(req.Notes)))
+			req.WageType, req.Rate, req.Status, nullIfEmpty(req.Notes), pinHash))
 		if err != nil {
 			return err
 		}
