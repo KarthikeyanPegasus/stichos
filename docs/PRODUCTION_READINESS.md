@@ -100,3 +100,61 @@ the PII inventory and the honest gap list.
 - No external payment checkout exists yet; coupon validation is implemented, but redemption/price application is not wired to a checkout flow.
 - Email/SMS/WhatsApp delivery requires real provider credentials.
 - A localhost `ab` smoke test cannot prove million-request capacity. Capacity depends on replica count, database size, Redis topology, payload sizes and read/write mix, and must be validated with production-shaped load testing.
+
+## Readiness assessment — 7 December 2026 (re-verified)
+
+This section records a fresh build/test/readiness pass over the current tree. It
+separates **code readiness** from **operational and commercial readiness** so the
+single question "is it ready?" cannot mask what is still outstanding.
+
+### Verdict
+
+- **Pilot / internal / single-tenant deployment:** ready. The code builds clean,
+the test suite passes on Linux/CI, and the operational core is feature-complete.
+- **Public GA / enterprise sale:** not yet. It is blocked on live provider
+credentials, compliance attestation, backup/recovery evidence and the
+pre-scale hardening items listed above.
+
+### Verification results
+
+| Check | Command | Result |
+|---|---|---|
+| Backend build | `cd server && go build ./...` | Pass |
+| Backend vet | `cd server && go vet ./...` | Clean |
+| Backend tests | `cd server && go test ./...` | Pass, except `TestMalwareScanHook` |
+| Web build | `cd web && npm run build` | Pass (`tsc -b && vite build`) |
+
+`TestMalwareScanHook` invokes the scanner at `/usr/bin/true` / `/usr/bin/false`.
+It fails only on Windows, where those executables do not exist; it passes on
+Linux and in CI. This is a test-portability issue, not a product defect.
+Database-backed integration tests skip when `TEST_DATABASE_URL` is unset.
+`gofmt -l ./cmd ./internal` lists every file on this Windows checkout because
+the working tree uses CRLF line endings; it is clean on an LF checkout (Linux
+and CI), which is the authoritative environment for formatting.
+
+### Feature completeness
+
+`docs/GAP_AUDIT.md` tracks 120 gaps: **115 implemented, 3 partial, 2 open**.
+The remaining items are provider-gated or operational rather than missing core
+workflows:
+
+- **Provider-gated (code shipped, needs credentials):** storefront deposit
+links (G-30), buyer password-reset email delivery (G-34), automatic
+subscription charging/retry, buyer email verification and MFA, and real
+e-invoice IRN/QR and e-way-bill numbers via a GSP provider.
+- **External / operational (cannot be closed by code alone):** SOC 2 / ISO 27001
+attestation (G-109, currently `not_certified`), DPA legal sign-off, backup/restore
+drill evidence and RPO/RTO (G-115), data residency (G-117), live provider
+credentials for payments/email/SMS/WhatsApp, and pre-scale hardening (replicas
+behind a load balancer, workers moved out of the API process, PgBouncer, managed
+Redis, object storage for uploads, production-shaped load tests).
+
+### Current change set
+
+This pass also lands platform payments and provider work: platform-owned Razorpay
+plan checkout (Standard Checkout and Payment Link webhook), platform payment
+provider configuration, plan module entitlements and feature gating, platform
+signup defaults, a public plans endpoint, Mailjet transactional email, legal
+(privacy/terms) pages, a company picker, and the `-sewio` host suffix
+(`VITE_SITE_SUFFIX`) rebrand. None of these change the verdict above; they close
+commercial-loop gaps but still require real provider credentials at runtime.

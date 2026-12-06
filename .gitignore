@@ -15,6 +15,7 @@ server/coverage.out
 web/node_modules/
 web/dist/
 web/.vite/
+web/.vite-pid
 *.tsbuildinfo
 
 # OS / editors
