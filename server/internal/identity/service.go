@@ -103,6 +103,7 @@ type Principal struct {
 	Membership             *MembershipView  `json:"membership,omitempty"`
 	Memberships            []MembershipView `json:"memberships"`
 	Permissions            []string         `json:"permissions"`
+	Features               map[string]bool  `json:"features,omitempty"`
 	PlatformAdmin          bool             `json:"platform_admin"`
 	ImpersonatedBy         *string          `json:"impersonated_by,omitempty"`
 	ImpersonationReason    *string          `json:"impersonation_reason,omitempty"`
@@ -483,6 +484,9 @@ func (s *Service) LoadPrincipal(ctx context.Context, sessionID string) (Principa
 		} else {
 			p.ActiveTenant = &tenant
 			p.Permissions = []string{"*"}
+			if features, err := s.features(ctx, *activeTenant); err == nil {
+				p.Features = features
+			}
 			// An impersonation session must not retain platform-admin powers.
 			p.PlatformAdmin = false
 		}
@@ -496,6 +500,9 @@ func (s *Service) LoadPrincipal(ctx context.Context, sessionID string) (Principa
 			p.ActiveTenant = tenant
 			p.Membership = membership
 			p.Permissions = perms
+			if features, err := s.features(ctx, *activeTenant); err == nil {
+				p.Features = features
+			}
 		}
 	}
 
@@ -618,6 +625,33 @@ func (s *Service) permissionsForMembership(ctx context.Context, tenantID, userID
 		perms = append(perms, code)
 	}
 	return perms, rows.Err()
+}
+
+// features returns the latest subscription's plan module entitlements. A
+// missing row is treated as enabled by the API gate, so this map only needs to
+// carry explicit plan configuration.
+func (s *Service) features(ctx context.Context, tenantID string) (map[string]bool, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT pe.feature_key, pe.enabled
+		FROM plan_entitlements pe
+		WHERE pe.plan_id = (
+			SELECT plan_id FROM subscriptions
+			WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1
+		)`, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	features := map[string]bool{}
+	for rows.Next() {
+		var key string
+		var enabled bool
+		if err := rows.Scan(&key, &enabled); err != nil {
+			return nil, err
+		}
+		features[key] = enabled
+	}
+	return features, rows.Err()
 }
 
 // SelectTenant validates membership and switches the session's active tenant.
@@ -881,12 +915,35 @@ func provisionTenant(ctx context.Context, tx pgx.Tx, userID, businessName, email
 		ON CONFLICT (tenant_id, code) DO NOTHING`, tenantID); err != nil {
 		return "", err
 	}
+	// Signup defaults are controlled from the platform console. Fall back to the
+	// Starter plan and 14 days if the settings row is unavailable.
+	defaultPlanCode, trialDays := "starter", 14
+	if err := tx.QueryRow(ctx, `
+		SELECT default_plan_code, trial_days FROM platform_signup_defaults WHERE singleton`).
+		Scan(&defaultPlanCode, &trialDays); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	if trialDays < 1 || trialDays > 365 {
+		trialDays = 14
+	}
+
+	var planID string
+	err = tx.QueryRow(ctx, `SELECT id FROM plans WHERE code=$1 AND status='active'`, defaultPlanCode).Scan(&planID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `SELECT id FROM plans WHERE code='starter' AND status='active'`).Scan(&planID)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = tx.QueryRow(ctx, `SELECT id FROM plans WHERE status='active' ORDER BY price LIMIT 1`).Scan(&planID)
+	}
+	if err != nil {
+		return "", err
+	}
+
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO subscriptions (tenant_id, plan_id, status, trial_start, trial_end, period_start, period_end)
-		SELECT $1, p.id, 'trial', now(), now() + (p.trial_days || ' days')::interval,
-		       now(), now() + (p.trial_days || ' days')::interval
-		FROM plans p WHERE p.code='starter'
-		AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id=$1)`, tenantID); err != nil {
+		SELECT $1, $2, 'trial', now(), now() + make_interval(days => $3),
+		       now(), now() + make_interval(days => $3)
+		WHERE NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.tenant_id=$1)`, tenantID, planID, trialDays); err != nil {
 		return "", err
 	}
 

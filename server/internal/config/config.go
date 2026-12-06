@@ -35,6 +35,12 @@ type Config struct {
 	SMTPUser                 string
 	SMTPPass                 string
 	SMTPFrom                 string
+	MailjetAPIKey            string
+	MailjetAPISecret         string
+	MailjetFromEmail         string
+	MailjetFromName          string
+	MailjetSandbox           bool
+	MailjetEndpoint          string
 	SMSWebhookURL            string
 	SMSToken                 string
 	WhatsAppWebhookURL       string
@@ -43,6 +49,8 @@ type Config struct {
 	PlatformGSTStateCode     string
 	AlertWebhookURL          string
 	AlertWebhookSecret       string
+	RazorpayKeyID            string
+	RazorpayKeySecret        string
 
 	GoogleClientID     string
 	GoogleClientSecret string
@@ -82,6 +90,15 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("invalid ALLOW_SIGNUP: %w", err)
 		}
 		allowSignup = v
+	}
+
+	mailjetSandbox := false
+	if raw := os.Getenv("MAILJET_SANDBOX_MODE"); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid MAILJET_SANDBOX_MODE: %w", err)
+		}
+		mailjetSandbox = v
 	}
 
 	secure := env == "production"
@@ -142,7 +159,7 @@ func Load() (Config, error) {
 		RedisURL:                 os.Getenv("REDIS_URL"),
 		CacheTTL:                 cacheTTL,
 		FrontendURL:              strings.TrimRight(frontend, "/"),
-		StorefrontURL:            strings.TrimRight(getenv("STOREFRONT_URL", "http://order.localhost:5173"), "/"),
+		StorefrontURL:            strings.TrimRight(getenv("STOREFRONT_URL", "http://order-sewio.localhost:5173"), "/"),
 		AllowedOrigin:            origins,
 		SessionTTL:               sessionTTL,
 		CookieSecure:             secure,
@@ -157,6 +174,12 @@ func Load() (Config, error) {
 		SMTPUser:                 os.Getenv("SMTP_USER"),
 		SMTPPass:                 os.Getenv("SMTP_PASS"),
 		SMTPFrom:                 strings.TrimSpace(os.Getenv("SMTP_FROM")),
+		MailjetAPIKey:            envSetting("MAILJET_API_KEY", "your-api-key"),
+		MailjetAPISecret:         envSetting("MAILJET_API_SECRET", "your-api-secret"),
+		MailjetFromEmail:         envSetting("MAILJET_FROM_EMAIL", "no-reply@your-verified-domain.com"),
+		MailjetFromName:          strings.TrimSpace(os.Getenv("MAILJET_FROM_NAME")),
+		MailjetSandbox:           mailjetSandbox,
+		MailjetEndpoint:          getenv("MAILJET_API_URL", "https://api.mailjet.com/v3.1/send"),
 		SMSWebhookURL:            strings.TrimSpace(os.Getenv("SMS_WEBHOOK_URL")),
 		SMSToken:                 os.Getenv("SMS_TOKEN"),
 		WhatsAppWebhookURL:       strings.TrimSpace(os.Getenv("WHATSAPP_WEBHOOK_URL")),
@@ -165,6 +188,8 @@ func Load() (Config, error) {
 		PlatformGSTStateCode:     getenv("PLATFORM_GST_STATE_CODE", "33"),
 		AlertWebhookURL:          os.Getenv("ALERT_WEBHOOK_URL"),
 		AlertWebhookSecret:       os.Getenv("ALERT_WEBHOOK_SECRET"),
+		RazorpayKeyID:            strings.TrimSpace(os.Getenv("RAZORPAY_KEY_ID")),
+		RazorpayKeySecret:        strings.TrimSpace(os.Getenv("RAZORPAY_KEY_SECRET")),
 		GoogleClientID:           os.Getenv("GOOGLE_CLIENT_ID"),
 		GoogleClientSecret:       os.Getenv("GOOGLE_CLIENT_SECRET"),
 		GoogleRedirectURL:        getenv("GOOGLE_REDIRECT_URL", "http://localhost:8080/api/v1/auth/google/callback"),
@@ -180,6 +205,29 @@ func Load() (Config, error) {
 // GoogleEnabled reports whether Google SSO is configured.
 func (c Config) GoogleEnabled() bool {
 	return c.GoogleClientID != "" && c.GoogleClientSecret != ""
+}
+
+// MailjetEnabled reports whether the Mailjet Email API is configured.
+func (c Config) MailjetEnabled() bool {
+	return c.MailjetAPIKey != "" && c.MailjetAPISecret != "" && c.MailjetFromEmail != ""
+}
+
+// EmailEnabled reports whether any outbound email provider is configured.
+// When this is false, email delivery workers are not started and no email is
+// sent (queued notifications remain in place).
+func (c Config) EmailEnabled() bool {
+	return c.MailjetEnabled() || (c.SMTPHost != "" && c.SMTPFrom != "")
+}
+
+// envSetting reads an env var and trims it, treating the documented template
+// placeholder value as unset so copying .env.example does not enable a provider
+// with fake credentials.
+func envSetting(key, placeholder string) string {
+	v := strings.TrimSpace(os.Getenv(key))
+	if placeholder != "" && strings.EqualFold(v, placeholder) {
+		return ""
+	}
+	return v
 }
 
 func splitList(raw string) []string {

@@ -35,6 +35,7 @@ export type Me = {
   membership?: Membership;
   memberships: Membership[];
   permissions: string[];
+  features?: Record<string, boolean>;
   platform_admin?: boolean;
   expires_at: string;
   impersonating?: boolean;
@@ -59,11 +60,26 @@ export type AuthResponse = {
   membership?: Membership;
   memberships: Membership[];
   permissions: string[];
+  features?: Record<string, boolean>;
 };
 
 export type PublicConfig = {
   google_sso_enabled: boolean;
   allow_signup: boolean;
+};
+export type PublicPlanEntitlement = {
+  feature_key: string;
+  limit_value: number | null;
+};
+export type PublicPlan = {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  price: string;
+  currency: string;
+  billing_interval: string;
+  entitlements: PublicPlanEntitlement[];
 };
 
 export type PublicTenant = {
@@ -225,6 +241,7 @@ async function listRequest<T>(path: string, init: RequestInit = {}): Promise<{ d
 
 export const api = {
   config: () => request<PublicConfig>("/api/v1/auth/config"),
+  publicPlans: () => request<PublicPlan[]>("/api/v1/public/plans"),
   statusPage: () => request<StatusPage>("/api/v1/public/status"),
   publicTenant: (slug: string) => request<PublicTenant>(`/api/v1/public/tenants/${encodeURIComponent(slug)}`),
   selectTenant: (tenantID: string) =>
@@ -253,6 +270,7 @@ export const api = {
     request<{ id: string }>("/api/v1/locations", { method: "POST", body: JSON.stringify(input) }),
 
   customers: (query = "") => listRequest<Customer>(`/api/v1/customers${query}`),
+  customer: (id: string) => request<Customer>(`/api/v1/customers/${id}`),
   createCustomer: (input: Record<string, unknown>) =>
     request<Customer>("/api/v1/customers", { method: "POST", body: JSON.stringify(input) }),
   updateCustomer: (id: string, input: Record<string, unknown>) =>
@@ -836,6 +854,7 @@ export const opsApi = {
   deleteProductVariant: (id: string) => request<void>(`/api/v1/variants/${id}`, { method: "DELETE" }),
   units: () => listRequest<Unit>("/api/v1/units"),
   products: (query = "") => listRequest<Product>(`/api/v1/products${query}`),
+  product: (id: string) => request<Product>(`/api/v1/products/${id}`),
   createProduct: (input: Record<string, unknown>) =>
     request<Product>("/api/v1/products", { method: "POST", body: JSON.stringify(input) }),
   updateProduct: (id: string, input: Record<string, unknown>) =>
@@ -1096,6 +1115,30 @@ export type Subscription = {
   entitlements: { feature_key: string; limit_value?: number; enabled: boolean }[];
 };
 export type Plan = { id: string; code: string; name: string; description?: string; price: string; currency: string; billing_interval: string; trial_days: number };
+export type RazorpayPlanOrder = {
+  checkout_id: string;
+  activated?: boolean;
+  amount: string | number;
+  currency: string;
+  order_id?: string;
+  key_id?: string;
+  name?: string;
+  description?: string;
+  plan_name?: string;
+};
+export type RazorpayVerifyInput = {
+  checkout_id: string;
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+};
+export type RazorpayVerifyResult = {
+  status: string;
+  activated: boolean;
+  checkout_id: string;
+  order_id: string;
+  payment_id: string;
+};
 export type SubscriptionInvoice = {
   id: string; invoice_number: string; invoice_date: string; description: string;
   period_start?: string; period_end?: string;
@@ -1246,6 +1289,16 @@ export const adminApi = {
     request<{ id: string; activated: boolean; checkout_url?: string; amount: string; tax_amount: string; total_amount: string; currency: string; discount: string }>(
       "/api/v1/settings/subscription/checkout",
       { method: "POST", body: JSON.stringify({ plan_id, coupon_code }) },
+    ),
+  createRazorpayPlanOrder: (plan_id: string, coupon_code: string) =>
+    request<RazorpayPlanOrder>(
+      "/api/v1/settings/subscription/razorpay/order",
+      { method: "POST", body: JSON.stringify({ plan_id, coupon_code }) },
+    ),
+  verifyRazorpayPlanPayment: (input: RazorpayVerifyInput) =>
+    request<RazorpayVerifyResult>(
+      "/api/v1/settings/subscription/razorpay/verify",
+      { method: "POST", body: JSON.stringify(input) },
     ),
   invitations: () => listRequest<Invitation>("/api/v1/invitations"),
   invite: (email: string, role_code: string) => request<{ id: string; email: string; role_code: string; invite_url: string }>("/api/v1/invitations", { method: "POST", body: JSON.stringify({ email, role_code }) }),
@@ -1399,6 +1452,21 @@ export type PlatformPlan = {
   tax_rate: string; hsn_sac: string;
   created_at: string; entitlements: Array<{ feature_key: string; limit_value: number | null; enabled: boolean; enforcement: string }>;
 };
+export type PlatformSignupDefaults = {
+  default_plan_code: string;
+  trial_days: number;
+  updated_at?: string;
+};
+export type PlatformPaymentProvider = {
+  provider: string;
+  enabled: boolean;
+  key_id: string;
+  key_secret_set: boolean;
+  webhook_secret_set: boolean;
+  webhook_url: string;
+  updated_at?: string;
+  status_message?: string;
+};
 
 export type PlatformMetrics = {
   totals: {
@@ -1439,6 +1507,21 @@ export const platformApi = {
       body: JSON.stringify({ status, reason }),
     }),
   plans: () => listRequest<PlatformPlan>("/api/v1/platform/plans"),
+  signupDefaults: () => request<PlatformSignupDefaults>("/api/v1/platform/signup-defaults"),
+  saveSignupDefaults: (input: { default_plan_code: string; trial_days: number }) =>
+    request<PlatformSignupDefaults>("/api/v1/platform/signup-defaults", {
+      method: "PUT", body: JSON.stringify(input),
+    }),
+  paymentProvider: (provider: string) =>
+    request<PlatformPaymentProvider>(`/api/v1/platform/payments/${encodeURIComponent(provider)}`),
+  savePaymentProvider: (provider: string, input: { enabled: boolean; key_id: string; key_secret: string; webhook_secret: string }) =>
+    request<PlatformPaymentProvider>(`/api/v1/platform/payments/${encodeURIComponent(provider)}`, {
+      method: "PUT", body: JSON.stringify(input),
+    }),
+  testPaymentProvider: (provider: string) =>
+    request<{ status: string }>(`/api/v1/platform/payments/${encodeURIComponent(provider)}/test`, {
+      method: "POST", body: "{}",
+    }),
   createPlan: (input: Record<string, unknown>) =>
     request<{ id: string; code: string }>("/api/v1/platform/plans", { method: "POST", body: JSON.stringify(input) }),
   updatePlan: (code: string, input: Record<string, unknown>) =>
@@ -1886,12 +1969,29 @@ export const storefrontApi = {
     request<PublicStorefront>(`/api/v1/public/storefront/${encodeURIComponent(slug)}${language || currency ? `?lang=${encodeURIComponent(language)}&currency=${encodeURIComponent(currency)}` : ""}`),
   placeOrder: (slug: string, input: {
     customer: { name: string; email: string; phone: string; company: string };
-    lines: { product_id: string; quantity: string }[];
+    lines: {
+      product_id: string;
+      description: string;
+      quantity: string;
+      unit: string;
+      unit_rate: string;
+      tax_rate: string;
+      discount_percent: string;
+    }[];
     notes: string;
     requested_date: string;
     customer_po_number: string;
     delivery_address: string;
     shipping_terms: string;
+    priority: string;
+    gsm: string;
+    mill_name: string;
+    yarn_thickness_counts: string;
+    yarn_bag_count: string;
+    error_rate: string;
+    roll_weight: string;
+    loop_length: string;
+    texture: string;
     currency?: string;
   }) => request<StorefrontOrderResult>(`/api/v1/public/storefront/${encodeURIComponent(slug)}/orders`, {
     method: "POST",

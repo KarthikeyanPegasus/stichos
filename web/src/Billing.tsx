@@ -11,6 +11,8 @@ import { UnitSelect } from "./UnitSelect";
 type Props = {
   me: Me;
   onNavigate: (page: "overview" | "orders" | "calendar" | "customers" | "billing" | "settings") => void;
+  focusInvoiceID?: string;
+  onFocusHandled?: () => void;
 };
 
 type InvoiceLineDraft = {
@@ -42,7 +44,7 @@ const methods = [
   ["other", "Other"],
 ];
 
-export function Billing({ me, onNavigate }: Props) {
+export function Billing({ me, onNavigate, focusInvoiceID, onFocusHandled }: Props) {
   const [tab, setTab] = useState<"invoices" | "payments" | "notes" | "expenses" | "receivables" | "reconciliation" | "reminders">("invoices");
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [receipts, setReceipts] = useState<Receipt[]>([]);
@@ -142,6 +144,16 @@ export function Billing({ me, onNavigate }: Props) {
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (!focusInvoiceID) return;
+    setTab("invoices");
+    let active = true;
+    void openInvoice(focusInvoiceID).finally(() => {
+      if (active) onFocusHandled?.();
+    });
+    return () => { active = false; };
+  }, [focusInvoiceID]);
 
   async function load() {
     setLoading(true);

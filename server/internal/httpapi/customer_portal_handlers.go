@@ -22,7 +22,7 @@ import (
 const customerSessionCookie = "sewio_customer_session"
 
 // customerCookiePath scopes a buyer session to one tenant's storefront APIs, so
-// a buyer can stay signed in to more than one supplier on order.<domain>.
+// a buyer can stay signed in to more than one supplier on order-sewio.<domain>.
 func customerCookiePath(slug string) string {
 	return "/api/v1/public/storefront/" + slug
 }

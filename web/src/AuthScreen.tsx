@@ -71,9 +71,9 @@ export function AuthScreen({ config, onAuthenticated, tenantName, loginOnly = fa
 
           {error && <div className="alert alert-error" role="alert">{error}</div>}
 
-          {!loginOnly && config?.google_sso_enabled && (
+          {config?.google_sso_enabled && (
             <>
-              <a className="btn btn-google" href="/api/v1/auth/google/start">
+              <a className="btn btn-google" href={`/api/v1/auth/google/start?redirect=${encodeURIComponent(window.location.pathname)}`}>
                 <GoogleIcon />
                 Continue with Google
               </a>
@@ -178,7 +178,11 @@ export function AuthScreen({ config, onAuthenticated, tenantName, loginOnly = fa
             </p>
           )}
         </div>
-        <p className="auth-legal">By continuing you agree to the terms of service and privacy policy.</p>
+        <p className="auth-legal">
+          By continuing you agree to the{" "}
+          <a href={siteURL("www") + "/terms"}>terms of service</a> and{" "}
+          <a href={siteURL("www") + "/privacy"}>privacy policy</a>.
+        </p>
         {!loginOnly && <p className="auth-legal"><a href={siteURL("superadmin")}>Super admin sign in</a></p>}
       </main>
     </div>

@@ -2594,6 +2594,74 @@ paths:
       responses:
         '201':
           description: Success
+  /settings/subscription/razorpay/order:
+    post:
+      tags:
+      - Settings
+      summary: Create a Razorpay order for a plan purchase
+      responses:
+        '201':
+          description: Razorpay order created
+        '401':
+          description: Razorpay authentication failed
+        '422':
+          description: Plan, coupon or payment provider problem
+  /settings/subscription/razorpay/verify:
+    post:
+      tags:
+      - Settings
+      summary: Verify a Razorpay payment signature and activate the plan
+      responses:
+        '200':
+          description: Payment verified and plan activated
+        '400':
+          description: Signature mismatch or missing fields
+  /public/plans:
+    get:
+      tags:
+      - Public
+      summary: List active plans for the marketing site
+      responses:
+        '200':
+          description: Active plans and signup defaults
+  /platform/payments/{provider}:
+    get:
+      tags:
+      - Platform
+      summary: Read a platform payment provider configuration
+      responses:
+        '200':
+          description: Provider configuration
+    put:
+      tags:
+      - Platform
+      summary: Save a platform payment provider configuration
+      responses:
+        '200':
+          description: Provider configuration saved
+  /platform/payments/{provider}/test:
+    post:
+      tags:
+      - Platform
+      summary: Test platform payment provider credentials
+      responses:
+        '200':
+          description: Connection test result
+  /platform/signup-defaults:
+    get:
+      tags:
+      - Platform
+      summary: Read default plan and trial days for new signups
+      responses:
+        '200':
+          description: Signup defaults
+    put:
+      tags:
+      - Platform
+      summary: Update default plan and trial days for new signups
+      responses:
+        '200':
+          description: Signup defaults saved
   /supplier-bills/{id}/approve:
     post:
       tags:

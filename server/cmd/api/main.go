@@ -88,9 +88,21 @@ func main() {
 	}
 
 	senders := map[string]notify.Sender{}
-	if cfg.SMTPHost != "" && cfg.SMTPFrom != "" {
+	switch {
+	case cfg.MailjetEnabled():
+		mailjet := notify.NewMailjet(cfg.MailjetAPIKey, cfg.MailjetAPISecret,
+			cfg.MailjetFromEmail, cfg.MailjetFromName, cfg.MailjetSandbox)
+		if cfg.MailjetEndpoint != "" {
+			mailjet.Endpoint = cfg.MailjetEndpoint
+		}
+		senders["email"] = mailjet
+		slog.Info("mailjet email delivery enabled", "from", cfg.MailjetFromEmail, "sandbox", cfg.MailjetSandbox)
+	case cfg.SMTPHost != "" && cfg.SMTPFrom != "":
 		senders["email"] = &notify.EmailSMTP{Host: cfg.SMTPHost, Port: cfg.SMTPPort,
 			User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom}
+		slog.Info("smtp email delivery enabled", "host", cfg.SMTPHost, "from", cfg.SMTPFrom)
+	case cfg.MailjetAPIKey != "" || cfg.MailjetAPISecret != "" || cfg.MailjetFromEmail != "":
+		slog.Warn("mailjet is partially configured; set MAILJET_API_KEY, MAILJET_API_SECRET and MAILJET_FROM_EMAIL")
 	}
 	if cfg.SMSWebhookURL != "" {
 		senders["sms"] = notify.NewWebhook("sms", cfg.SMSWebhookURL, cfg.SMSToken)
@@ -104,10 +116,11 @@ func main() {
 	}
 	go notifications.NewWorker(pool, channels...).Run(ctx)
 	go notify.NewDeliveryWorker(pool, senders, sealer).Run(ctx)
-	if senders["email"] == nil {
-		slog.Warn("buyer email delivery is queued but SMTP is not configured")
+	if emailSender, ok := senders["email"]; ok {
+		go notify.NewBuyerEmailWorker(pool, emailSender, cfg.StorefrontURL).Run(ctx)
+	} else {
+		slog.Warn("email delivery disabled: no email provider configured (set MAILJET_API_KEY, MAILJET_API_SECRET and MAILJET_FROM_EMAIL, or SMTP_HOST and SMTP_FROM)")
 	}
-	go notify.NewBuyerEmailWorker(pool, senders["email"], cfg.StorefrontURL).Run(ctx)
 	go scheduler.NewWorker(pool, scheduler.WithBaseURL(cfg.FrontendURL)).Run(ctx)
 	go scheduler.NewDunningWorker(pool).Run(ctx)
 	go scheduler.NewExpiryWorker(pool).Run(ctx)

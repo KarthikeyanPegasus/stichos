@@ -54,7 +54,7 @@ Google sign-in is implemented as an OIDC authorization-code flow with PKCE, serv
 1. In **Google Cloud Console → APIs & Services → OAuth consent screen**, configure an External app with scopes `openid`, `email`, `profile`.
 2. Under **Credentials → Create credentials → OAuth client ID → Web application**, add the authorized redirect URI:
    - Local: `http://localhost:8080/api/v1/auth/google/callback`
-   - Production: `https://api.your-domain.com/api/v1/auth/google/callback`
+   - Production: `https://auth-sewio.your-domain.com/api/v1/auth/google/callback`
 3. Set the following in `server/.env` (or the deployment environment):
 
 ```dotenv
@@ -73,6 +73,27 @@ Behaviour:
 - Unverified Google emails are rejected.
 - Callback state is single-use and expires after 10 minutes.
 - The browser receives the same HttpOnly `stitchos_session` cookie as email/password sign-in; API clients can use the returned `session_token` as a Bearer token.
+
+## Email delivery (Mailjet)
+
+Transactional email (verification, password reset, invitations, buyer notices and dunning) is sent through the [Mailjet Email API v3.1](https://dev.mailjet.com/docs/email-api/email-api-overview/authentication) using HTTP Basic auth: the API key is the username and the API secret is the password. Configure it in `server/.env` (or the process environment):
+
+```dotenv
+MAILJET_API_KEY=your-api-key
+MAILJET_API_SECRET=your-api-secret
+MAILJET_FROM_EMAIL=no-reply@your-domain.com
+MAILJET_FROM_NAME=Sewio
+# Optional
+MAILJET_SANDBOX_MODE=false
+MAILJET_API_URL=https://api.mailjet.com/v3.1/send
+```
+
+- `MAILJET_FROM_EMAIL` must be a verified sender or domain in Mailjet.
+- Placeholder values from the template (`your-api-key`, `your-api-secret`, `no-reply@your-verified-domain.com`) are treated as unset, so copying `.env.example` does not enable sending.
+- When the key, secret and from address are all set, Mailjet is used for the `email` channel; otherwise the API falls back to SMTP (`SMTP_HOST` + `SMTP_FROM`).
+- If no email provider is configured, email delivery is disabled: the API logs `email delivery disabled`, does not start the buyer email worker, and never attempts to send.
+- With `MAILJET_SANDBOX_MODE=true` Mailjet accepts the request but does not deliver mail, which is useful for testing.
+- Without either Mailjet or SMTP configured, emails are queued and fail with `provider_not_configured`; use `EXPOSE_DEV_TOKENS=true` locally to retrieve verification/reset tokens from API responses.
 
 ## Implemented HTTP API
 

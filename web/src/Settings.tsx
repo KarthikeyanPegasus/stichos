@@ -20,11 +20,14 @@ import { TenantDomainSettings } from "./TenantDomainSettings";
 import { UnitConversionsSettings } from "./UnitConversionsSettings";
 import { LanguageSettings } from "./LanguageSettings";
 import { TaxRegimeSettings } from "./TaxRegimeSettings";
+import { Support } from "./Support";
+import { loadRazorpayCheckout } from "./razorpay";
 
 type SettingsPage = "customers" | "inventory" | "orders" | "production";
-type Props = { me: Me; onNavigate?: (page: SettingsPage) => void };
 
-type SettingsSection = "general" | "team" | "workforce" | "operations" | "integrations" | "storefront" | "mcp" | "billing" | "data" | "security" | "compliance";
+export type SettingsSection = "general" | "team" | "workforce" | "operations" | "integrations" | "storefront" | "mcp" | "billing" | "data" | "security" | "compliance" | "support";
+
+type Props = { me: Me; onNavigate?: (page: SettingsPage) => void; initialSection?: SettingsSection; onSectionHandled?: () => void };
 
 const settingsSections: { key: SettingsSection; label: string; hint: string }[] = [
   { key: "general", label: "General", hint: "Profile, locations and workspace" },
@@ -38,9 +41,10 @@ const settingsSections: { key: SettingsSection; label: string; hint: string }[] 
   { key: "data", label: "Data", hint: "Import, export and schedules" },
   { key: "security", label: "Security", hint: "Multi-factor authentication" },
   { key: "compliance", label: "Compliance", hint: "DPA, subprocessors and privacy requests" },
+  { key: "support", label: "Support", hint: "Tickets, replies and SLA" },
 ];
 
-export function Settings({ me, onNavigate }: Props) {
+export function Settings({ me, onNavigate, initialSection, onSectionHandled }: Props) {
   const [section, setSection] = useState<SettingsSection>(
     () => (localStorage.getItem("sewio.settings.section") as SettingsSection) || "general"
   );
@@ -100,6 +104,27 @@ export function Settings({ me, onNavigate }: Props) {
   useEffect(() => {
     localStorage.setItem("sewio.settings.section", section);
   }, [section]);
+
+  useEffect(() => {
+    if (!initialSection) return;
+    setSection(initialSection);
+    onSectionHandled?.();
+  }, [initialSection]);
+
+  const canSupport = me.permissions.includes("support.view");
+  const featureEnabled = (key: string) => me.features?.[key] !== false;
+  const visibleSections = settingsSections.filter((item) => {
+    if (item.key === "support") return canSupport;
+    if (item.key === "storefront") return featureEnabled("module.storefront");
+    if (item.key === "integrations") return featureEnabled("module.integrations");
+    if (item.key === "mcp") return featureEnabled("module.api");
+    if (item.key === "compliance") return featureEnabled("module.compliance");
+    return true;
+  });
+
+  useEffect(() => {
+    if (!visibleSections.some((item) => item.key === section)) setSection("general");
+  }, [section, canSupport, visibleSections.map((item) => item.key).join(",")]);
 
   async function load() {
     try {
@@ -169,21 +194,69 @@ export function Settings({ me, onNavigate }: Props) {
   async function checkoutSubscription(event: FormEvent) {
     event.preventDefault();
     if (!checkoutPlan) return;
+    await startCheckout(checkoutPlan);
+  }
+
+  async function startCheckout(planId: string) {
+    setCheckoutPlan(planId);
     setCheckoutSaving(true); setError(null); setNotice(null);
     try {
-      const result = await adminApi.checkoutSubscription(checkoutPlan, couponCode.trim());
-      if (result.data.activated) {
+      const order = await adminApi.createRazorpayPlanOrder(planId, couponCode.trim());
+      if (order.data.activated) {
         const fresh = await adminApi.subscription();
         setSubscription(fresh.data);
         setNotice("Plan activated.");
-      } else if (result.data.checkout_url) {
-        window.open(result.data.checkout_url, "_blank", "noopener,noreferrer");
-        setNotice(`Checkout opened for ${formatMoney(result.data.total_amount, result.data.currency)} (incl. ${formatMoney(result.data.tax_amount, result.data.currency)} GST). Your plan activates after payment.`);
+        setCouponCode("");
+        setCheckoutSaving(false);
+        return;
       }
-      setCouponCode("");
+      if (!order.data.order_id || !order.data.key_id) {
+        throw new Error("Razorpay checkout is not configured for this workspace.");
+      }
+      await loadRazorpayCheckout();
+      if (!window.Razorpay) throw new Error("Razorpay Checkout could not be loaded.");
+      const checkoutId = order.data.checkout_id;
+      const checkout = new window.Razorpay({
+        key: order.data.key_id,
+        order_id: order.data.order_id,
+        amount: order.data.amount,
+        currency: order.data.currency,
+        name: order.data.name ?? "Sewio",
+        description: order.data.description ?? "Sewio subscription",
+        handler: async (response) => {
+          try {
+            await adminApi.verifyRazorpayPlanPayment({
+              checkout_id: checkoutId,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+            });
+            const fresh = await adminApi.subscription();
+            setSubscription(fresh.data);
+            setNotice("Payment received. Your plan is now active.");
+            setCouponCode("");
+          } catch (err) {
+            setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Payment verification failed.");
+          } finally {
+            setCheckoutSaving(false);
+          }
+        },
+        modal: {
+          ondismiss: () => {
+            setCheckoutSaving(false);
+            setNotice("Checkout cancelled. Your plan was not changed.");
+          },
+        },
+        "payment.failed": (resp) => {
+          setError(resp.error?.description ?? "Payment failed. Please try again.");
+          setCheckoutSaving(false);
+        },
+      });
+      checkout.open();
     } catch (err) {
       setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not start checkout.");
-    } finally { setCheckoutSaving(false); }
+      setCheckoutSaving(false);
+    }
   }
 
   async function cancelSubscription() {
@@ -431,7 +504,7 @@ export function Settings({ me, onNavigate }: Props) {
       {notice && <div className="alert alert-success">{notice}</div>}
 
       <div className="settings-tabs" role="tablist" aria-label="Settings sections">
-        {settingsSections.map((item) => (
+        {visibleSections.map((item) => (
           <button
             key={item.key}
             role="tab"
@@ -575,29 +648,48 @@ export function Settings({ me, onNavigate }: Props) {
               : <button type="button" className="btn btn-ghost btn-sm" onClick={() => void cancelSubscription()}>Cancel at period end</button>}
           </div>
         )}
-        {canManage && plans.length > 0 && (
+        {canManage && (
           <form className="plan-checkout" onSubmit={checkoutSubscription}>
-            <div className="plan-checkout-grid">
-              {plans.map((plan) => (
-                <button
-                  type="button"
-                  key={plan.id}
-                  className={`plan-choice${checkoutPlan === plan.id ? " selected" : ""}`}
-                  onClick={() => setCheckoutPlan(plan.id)}
-                >
-                  <span>{plan.name}</span>
-                  <strong>{formatMoney(plan.price, plan.currency ?? "INR")}</strong>
-                  <small>{plan.billing_interval}</small>
-                </button>
-              ))}
+            <div className="card-head plan-checkout-head">
+              <div><h4>Buy or change plan</h4><p className="muted">Select a plan and pay securely with Razorpay. Your plan activates as soon as payment is verified.</p></div>
             </div>
-            <div className="inline-form">
-              <label>Coupon code<input value={couponCode} onChange={(e) => setCouponCode(e.target.value.toUpperCase())} placeholder="Optional" /></label>
-              <button className="btn btn-primary" type="submit" disabled={checkoutSaving || !checkoutPlan}>
-                {checkoutSaving ? "Starting…" : "Continue to checkout"}
-              </button>
-            </div>
-            <p className="muted small">Payment is handled by the connected payment provider. Plans activate after a successful payment; zero-value checkouts activate immediately.</p>
+            {plans.length === 0 ? (
+              <p className="muted small">Plans are unavailable right now. Refresh the page to try again.</p>
+            ) : (
+              <>
+                <div className="plan-checkout-grid">
+                  {plans.map((plan) => {
+                    const current = subscription?.plan.code === plan.code;
+                    return (
+                      <div
+                        key={plan.id}
+                        className={`plan-choice${checkoutPlan === plan.id ? " selected" : ""}`}
+                        onClick={() => setCheckoutPlan(plan.id)}
+                      >
+                        <span>{plan.name}{current ? " · current" : ""}</span>
+                        <strong>{formatMoney(plan.price, plan.currency ?? "INR")}</strong>
+                        <small>{plan.billing_interval}{plan.description ? ` · ${plan.description}` : ""}</small>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm plan-buy"
+                          disabled={checkoutSaving}
+                          onClick={(event) => { event.stopPropagation(); void startCheckout(plan.id); }}
+                        >
+                          {current && subscription?.status !== "trial" ? "Renew" : "Buy plan"}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="inline-form">
+                  <label>Coupon code<input value={couponCode} onChange={(e) => setCouponCode(e.target.value.toUpperCase())} placeholder="Optional" /></label>
+                  <button className="btn btn-ghost" type="submit" disabled={checkoutSaving || !checkoutPlan}>
+                    {checkoutSaving ? "Opening checkout…" : "Continue to checkout"}
+                  </button>
+                </div>
+              </>
+            )}
+            <p className="muted small">Payment is handled securely by Razorpay (Standard Checkout). Plans activate automatically once the payment signature is verified; zero-value checkouts activate immediately.</p>
           </form>
         )}
 
@@ -904,6 +996,8 @@ export function Settings({ me, onNavigate }: Props) {
       </>}
 
       {section === "data" && <OpeningBalances me={me} />}
+
+      {section === "support" && <Support me={me} />}
 
       {section === "general" && (
       <section className="card">

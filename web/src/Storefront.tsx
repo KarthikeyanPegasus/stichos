@@ -14,7 +14,34 @@ const fontStacks: Record<string, string> = {
   mono: 'ui-monospace, "SF Mono", Menlo, monospace',
 };
 
-type CartLine = { product: PublicStorefrontProduct; quantity: number };
+type CartLine = {
+  product: PublicStorefrontProduct;
+  quantity: number;
+  description: string;
+  unit: string;
+  rate: string;
+  taxRate: string;
+  discountPercent: string;
+};
+
+type LineOptions = Omit<CartLine, "product" | "quantity">;
+
+const emptyOrderForm = {
+  name: "", company: "", email: "", phone: "", requested_date: "", notes: "",
+  customer_po_number: "", delivery_address: "", shipping_terms: "",
+  priority: "normal", gsm: "", mill_name: "", yarn_thickness_counts: "",
+  yarn_bag_count: "", error_rate: "", roll_weight: "", loop_length: "", texture: "",
+};
+
+function defaultLineOptions(product: PublicStorefrontProduct): LineOptions {
+  return {
+    description: product.name,
+    unit: product.unit || "pcs",
+    rate: product.price,
+    taxRate: product.tax_rate,
+    discountPercent: "0",
+  };
+}
 
 export function Storefront({ slug }: Props) {
   const [store, setStore] = useState<PublicStorefront | null>(null);
@@ -23,10 +50,9 @@ export function Storefront({ slug }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [cart, setCart] = useState<Record<string, number>>({});
-  const [form, setForm] = useState({
-    name: "", company: "", email: "", phone: "", requested_date: "", notes: "",
-    customer_po_number: "", delivery_address: "", shipping_terms: "",
-  });
+  const [lineOptions, setLineOptions] = useState<Record<string, LineOptions>>({});
+  const [expandedLine, setExpandedLine] = useState<string | null>(null);
+  const [form, setForm] = useState({ ...emptyOrderForm });
   const [placing, setPlacing] = useState(false);
   const [placed, setPlaced] = useState<StorefrontOrderResult | null>(null);
   const [account, setAccount] = useState<CustomerAccount | null>(null);
@@ -55,6 +81,12 @@ export function Storefront({ slug }: Props) {
       company: current.company || (account.customer_name !== account.display_name ? account.customer_name : ""),
     }));
   }, [account?.id]);
+
+  useEffect(() => {
+    setCart({});
+    setLineOptions({});
+    setExpandedLine(null);
+  }, [currency]);
 
   async function load() {
     setLoading(true);
@@ -106,13 +138,22 @@ export function Storefront({ slug }: Props) {
   const lines: CartLine[] = Object.entries(cart)
     .map(([id, quantity]) => {
       const product = store.products.find((item) => item.id === id);
-      return product ? { product, quantity } : null;
+      if (!product) return null;
+      return { product, quantity, ...(lineOptions[id] ?? defaultLineOptions(product)) };
     })
     .filter((line): line is CartLine => Boolean(line) && line!.quantity > 0);
 
-  const subtotal = lines.reduce((sum, line) => sum + Number(line.product.price) * line.quantity, 0);
-  const tax = lines.reduce((sum, line) => sum + Number(line.product.price) * line.quantity * Number(line.product.tax_rate) / 100, 0);
-  const grandTotal = subtotal + tax;
+  const pricedLines = lines.map((line) => {
+    const gross = Number(line.rate || 0) * line.quantity;
+    const discount = gross * Number(line.discountPercent || 0) / 100;
+    const taxable = gross - discount;
+    const lineTax = taxable * Number(line.taxRate || 0) / 100;
+    return { line, gross, discount, tax: lineTax, total: taxable + lineTax };
+  });
+  const subtotal = pricedLines.reduce((sum, line) => sum + line.gross, 0);
+  const discountTotal = pricedLines.reduce((sum, line) => sum + line.discount, 0);
+  const tax = pricedLines.reduce((sum, line) => sum + line.tax, 0);
+  const grandTotal = subtotal - discountTotal + tax;
   const minOrder = Number(settings.min_order_value) || 0;
   const belowMinimum = minOrder > 0 && grandTotal > 0 && grandTotal < minOrder;
   const canOrder = settings.ordering_enabled && store.products.length > 0;
@@ -135,6 +176,8 @@ export function Storefront({ slug }: Props) {
 
   function add(product: PublicStorefrontProduct) {
     setCart((current) => ({ ...current, [product.id]: (current[product.id] ?? 0) + 1 }));
+    setLineOptions((current) => (current[product.id] ? current : { ...current, [product.id]: defaultLineOptions(product) }));
+    setExpandedLine(product.id);
   }
 
   function setQuantity(productID: string, quantity: number) {
@@ -144,6 +187,21 @@ export function Storefront({ slug }: Props) {
       else next[productID] = quantity;
       return next;
     });
+    if (quantity <= 0) {
+      setLineOptions((current) => {
+        const next = { ...current };
+        delete next[productID];
+        return next;
+      });
+      setExpandedLine((current) => (current === productID ? null : current));
+    }
+  }
+
+  function updateLineOption(product: PublicStorefrontProduct, key: keyof LineOptions, value: string) {
+    setLineOptions((current) => ({
+      ...current,
+      [product.id]: { ...(current[product.id] ?? defaultLineOptions(product)), [key]: value },
+    }));
   }
 
   async function submit(event: FormEvent) {
@@ -151,6 +209,31 @@ export function Storefront({ slug }: Props) {
     if (lines.length === 0) {
       setError("Add at least one product to your order.");
       return;
+    }
+    for (const line of lines) {
+      if (!line.description.trim()) {
+        setError(`Add a description for ${line.product.name}.`);
+        return;
+      }
+      if (!line.unit.trim()) {
+        setError(`Choose a unit for ${line.description || line.product.name}.`);
+        return;
+      }
+      const rate = Number(line.rate);
+      const taxRate = Number(line.taxRate || 0);
+      const discountPercent = Number(line.discountPercent || 0);
+      if (!Number.isFinite(rate) || rate < 0) {
+        setError(`Enter a valid rate for ${line.description || line.product.name}.`);
+        return;
+      }
+      if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 100) {
+        setError(`Tax must be between 0 and 100 for ${line.description || line.product.name}.`);
+        return;
+      }
+      if (!Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100) {
+        setError(`Discount must be between 0 and 100 for ${line.description || line.product.name}.`);
+        return;
+      }
     }
     if (belowMinimum) {
       setError(`The minimum order value is ${formatMoney(minOrder, store!.currency)}.`);
@@ -161,16 +244,35 @@ export function Storefront({ slug }: Props) {
     try {
       const result = await storefrontApi.placeOrder(slug, {
         customer: { name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim(), company: form.company.trim() },
-        lines: lines.map((line) => ({ product_id: line.product.id, quantity: String(line.quantity) })),
+        lines: lines.map((line) => ({
+          product_id: line.product.id,
+          description: line.description.trim(),
+          quantity: String(line.quantity),
+          unit: line.unit.trim(),
+          unit_rate: line.rate,
+          tax_rate: line.taxRate,
+          discount_percent: line.discountPercent,
+        })),
         notes: form.notes.trim(),
         requested_date: form.requested_date,
         customer_po_number: form.customer_po_number.trim(),
         delivery_address: form.delivery_address.trim(),
         shipping_terms: form.shipping_terms.trim(),
+        priority: form.priority,
+        gsm: form.gsm.trim(),
+        mill_name: form.mill_name.trim(),
+        yarn_thickness_counts: form.yarn_thickness_counts.trim(),
+        yarn_bag_count: form.yarn_bag_count.trim(),
+        error_rate: form.error_rate.trim(),
+        roll_weight: form.roll_weight.trim(),
+        loop_length: form.loop_length.trim(),
+        texture: form.texture.trim(),
         currency: store?.currency,
       });
       setPlaced(result.data);
       setCart({});
+      setLineOptions({});
+      setExpandedLine(null);
       if (account) {
         storefrontApi.account(slug)
           .then((current) => setAccount(current.data))
@@ -228,7 +330,7 @@ export function Storefront({ slug }: Props) {
             <div><dt>Status</dt><dd>Awaiting confirmation</dd></div>
           </dl>
           <div className="sf-success-actions">
-            <button type="button" className="sf-button" onClick={() => { setPlaced(null); setForm({ name: "", company: "", email: "", phone: "", requested_date: "", notes: "", customer_po_number: "", delivery_address: "", shipping_terms: "" }); }}>
+            <button type="button" className="sf-button" onClick={() => { setPlaced(null); setForm({ ...emptyOrderForm }); }}>
               Place another order
             </button>
             {account && store.settings.deposit_percent > 0 && (
@@ -478,22 +580,65 @@ export function Storefront({ slug }: Props) {
               {lines.length === 0 ? (
                 <p className="sf-muted">Add products from the catalogue to start an order.</p>
               ) : (
-                <ul className="sf-cart">
-                  {lines.map((line) => (
-                    <li key={line.product.id}>
-                      <div>
-                        <strong>{line.product.name}</strong>
-                        <small>{line.quantity} × {formatMoney(line.product.price, store.currency)} / {line.product.unit}</small>
-                      </div>
-                      <span>{formatMoney(Number(line.product.price) * line.quantity, store.currency)}</span>
-                      <button type="button" className="sf-remove" onClick={() => setQuantity(line.product.id, 0)} aria-label={`Remove ${line.product.name}`}>×</button>
-                    </li>
-                  ))}
-                </ul>
+                <div className="sf-cart-wrap">
+                  <ul className="sf-cart">
+                    {pricedLines.map(({ line, total }) => {
+                      const optionsOpen = expandedLine === line.product.id;
+                      return (
+                        <li className={`sf-cart-line${optionsOpen ? " is-open" : ""}`} key={line.product.id}>
+                          <div className="sf-cart-line-head">
+                            <div className="sf-cart-line-copy">
+                              <strong>{line.description || line.product.name}</strong>
+                              <small>{line.product.sku} · {line.quantity} {line.unit} × {formatMoney(line.rate || "0", store.currency)}</small>
+                            </div>
+                            <span className="sf-cart-line-total">{formatMoney(total, store.currency)}</span>
+                            <button type="button" className="sf-remove" onClick={() => setQuantity(line.product.id, 0)} aria-label={`Remove ${line.description || line.product.name}`}>×</button>
+                          </div>
+                          <div className="sf-cart-line-actions">
+                            <div className="sf-cart-qty">
+                              <button type="button" onClick={() => setQuantity(line.product.id, line.quantity - 1)} aria-label={`Remove one ${line.description || line.product.name}`}>−</button>
+                              <input
+                                type="number"
+                                min={1}
+                                value={line.quantity}
+                                aria-label={`Quantity of ${line.description || line.product.name}`}
+                                onChange={(event) => setQuantity(line.product.id, Math.max(0, Number(event.target.value) || 0))}
+                              />
+                              <button type="button" onClick={() => setQuantity(line.product.id, line.quantity + 1)} aria-label={`Add one ${line.description || line.product.name}`}>+</button>
+                            </div>
+                            <button
+                              type="button"
+                              className="sf-line-options-toggle"
+                              aria-expanded={optionsOpen}
+                              onClick={() => setExpandedLine(optionsOpen ? null : line.product.id)}
+                            >
+                              {optionsOpen ? "Hide options" : "Edit options"}
+                            </button>
+                          </div>
+                          {optionsOpen && (
+                            <div className="sf-line-options">
+                              <label className="span-2">Description<input value={line.description} onChange={(event) => updateLineOption(line.product, "description", event.target.value)} /></label>
+                              <label>Quantity<input type="number" min={1} value={line.quantity} onChange={(event) => setQuantity(line.product.id, Math.max(0, Number(event.target.value) || 0))} /></label>
+                              <label>Unit<input list="sf-unit-options" value={line.unit} onChange={(event) => updateLineOption(line.product, "unit", event.target.value)} /></label>
+                              <label>Rate<input inputMode="decimal" value={line.rate} onChange={(event) => updateLineOption(line.product, "rate", event.target.value)} /></label>
+                              <label>Tax %<input inputMode="decimal" value={line.taxRate} onChange={(event) => updateLineOption(line.product, "taxRate", event.target.value)} /></label>
+                              <label>Discount %<input inputMode="decimal" value={line.discountPercent} onChange={(event) => updateLineOption(line.product, "discountPercent", event.target.value)} /></label>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <button type="button" className="sf-clear-cart" onClick={() => { setCart({}); setLineOptions({}); setExpandedLine(null); }}>Clear order</button>
+                </div>
               )}
+              <datalist id="sf-unit-options">
+                <option value="pcs" /><option value="kg" /><option value="g" /><option value="m" /><option value="roll" /><option value="set" /><option value="dozen" />
+              </datalist>
 
               <dl className="sf-totals">
                 <div><dt>Subtotal</dt><dd>{formatMoney(subtotal, store.currency)}</dd></div>
+                {discountTotal > 0 && <div><dt>Discount</dt><dd>−{formatMoney(discountTotal, store.currency)}</dd></div>}
                 <div><dt>Tax</dt><dd>{formatMoney(tax, store.currency)}</dd></div>
                 <div className="sf-total-row"><dt>Total</dt><dd>{formatMoney(grandTotal, store.currency)}</dd></div>
               </dl>
@@ -502,16 +647,43 @@ export function Storefront({ slug }: Props) {
               {lines.length > 0 ? (
                 <>
                   <div className="sf-order-label">Your details</div>
-                  <div className="sf-fields">
+                  <div className="sf-fields sf-fields-grid">
                     <label>Your name<input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} required /></label>
                     <label>Company<input value={form.company} onChange={(event) => setForm({ ...form, company: event.target.value })} placeholder="Optional" /></label>
                     <label>Email<input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} placeholder="you@company.com" /></label>
-                    <label>Phone<input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} placeholder="Optional" /></label>
+                    <label>Phone<input value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} placeholder="Phone or WhatsApp" /></label>
+                  </div>
+
+                  <div className="sf-order-label">Delivery</div>
+                  <div className="sf-fields sf-fields-grid">
                     <label>Required by<input type="date" min={todayISO()} value={form.requested_date} onChange={(event) => setForm({ ...form, requested_date: event.target.value })} /></label>
+                    <label>Priority
+                      <select value={form.priority} onChange={(event) => setForm({ ...form, priority: event.target.value })}>
+                        <option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option><option value="low">Low</option>
+                      </select>
+                    </label>
                     <label>Customer PO<input value={form.customer_po_number} onChange={(event) => setForm({ ...form, customer_po_number: event.target.value })} placeholder="Your PO reference" /></label>
-                    <label>Delivery address<textarea rows={2} value={form.delivery_address} onChange={(event) => setForm({ ...form, delivery_address: event.target.value })} placeholder="Where the goods should go" /></label>
-                    <label>Shipping terms<input value={form.shipping_terms} onChange={(event) => setForm({ ...form, shipping_terms: event.target.value })} placeholder="Optional" /></label>
-                    <label>Notes<textarea rows={3} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Shade, packing or delivery notes" /></label>
+                    <label>Shipping terms<input value={form.shipping_terms} onChange={(event) => setForm({ ...form, shipping_terms: event.target.value })} placeholder="e.g. Ex-works" /></label>
+                    <label className="span-2">Delivery address<textarea rows={2} value={form.delivery_address} onChange={(event) => setForm({ ...form, delivery_address: event.target.value })} placeholder="Where the goods should go" /></label>
+                  </div>
+
+                  <details className="sf-specs">
+                    <summary><span>Fabric specification</span><small>Optional</small></summary>
+                    <div className="sf-fields sf-fields-grid">
+                      <label>GSM<input inputMode="decimal" value={form.gsm} onChange={(event) => setForm({ ...form, gsm: event.target.value })} placeholder="e.g. 220" /></label>
+                      <label>Mill name<input value={form.mill_name} onChange={(event) => setForm({ ...form, mill_name: event.target.value })} placeholder="Spinning mill" /></label>
+                      <label>Yarn thickness<input value={form.yarn_thickness_counts} onChange={(event) => setForm({ ...form, yarn_thickness_counts: event.target.value })} placeholder="e.g. 30s" /></label>
+                      <label>Yarn bags<input inputMode="numeric" value={form.yarn_bag_count} onChange={(event) => setForm({ ...form, yarn_bag_count: event.target.value })} placeholder="0" /></label>
+                      <label>Error rate %<input inputMode="decimal" value={form.error_rate} onChange={(event) => setForm({ ...form, error_rate: event.target.value })} placeholder="0.00" /></label>
+                      <label>Roll weight (kg)<input inputMode="decimal" value={form.roll_weight} onChange={(event) => setForm({ ...form, roll_weight: event.target.value })} placeholder="0.000" /></label>
+                      <label>Loop length<input value={form.loop_length} onChange={(event) => setForm({ ...form, loop_length: event.target.value })} placeholder="Optional" /></label>
+                      <label>Texture<input value={form.texture} onChange={(event) => setForm({ ...form, texture: event.target.value })} placeholder="Optional" /></label>
+                    </div>
+                  </details>
+
+                  <div className="sf-order-label">Notes</div>
+                  <div className="sf-fields">
+                    <label>Order notes<textarea rows={3} value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} placeholder="Shade, packing, labels or delivery notes" /></label>
                   </div>
 
                   <button className="sf-button sf-submit" type="submit" disabled={placing || belowMinimum}>

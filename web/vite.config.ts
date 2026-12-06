@@ -5,7 +5,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     port: 5173,
-    allowedHosts: [".localhost"],
+    allowedHosts: [".localhost", ".karth.in"],
     proxy: {
       "/api": {
         target: "http://localhost:8080",

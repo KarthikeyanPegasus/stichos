@@ -8,9 +8,9 @@ import { ApiError, filesApi, Me, Material, Product, StockBalance, StockCount, Un
 type InventoryTab = "products" | "materials" | "stock" | "movements" | "counts" | "lots";
 import { formatDate, formatMoney, humanize, statusTone, todayISO } from "./format";
 
-type Props = { me: Me };
+type Props = { me: Me; focusItem?: { type: string; id: string }; onFocusHandled?: () => void };
 
-export function Inventory({ me }: Props) {
+export function Inventory({ me, focusItem, onFocusHandled }: Props) {
   const [tab, setTab] = useState<InventoryTab>("products");
   const [units, setUnits] = useState<Unit[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
@@ -51,6 +51,7 @@ export function Inventory({ me }: Props) {
   const [scanForm, setScanForm] = useState({ barcode: "", quantity: "", location_id: "", notes: "" });
   const [countForm, setCountForm] = useState({ location_id: "", material_id: "", counted_quantity: "" });
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const [focusMaterialID, setFocusMaterialID] = useState<string | null>(null);
   const [variants, setVariants] = useState<ProductVariant[]>([]);
   const [variantForm, setVariantForm] = useState({ variant_code: "", size: "", color: "", barcode: "" });
 
@@ -81,6 +82,34 @@ export function Inventory({ me }: Props) {
   }
 
   useEffect(() => { void load(); }, []);
+
+  useEffect(() => {
+    if (!focusItem) return;
+    let active = true;
+    async function focus() {
+      try {
+        if (focusItem?.type === "product") {
+          setTab("products");
+          const result = await opsApi.product(focusItem.id);
+          if (active) await openVariants(result.data);
+        } else if (focusItem?.type === "material") {
+          setTab("materials");
+          setFocusMaterialID(focusItem.id);
+        }
+      } catch (err) {
+        if (active) setError(err instanceof ApiError ? err.message : "Could not open the record.");
+      } finally {
+        if (active) onFocusHandled?.();
+      }
+    }
+    void focus();
+    return () => { active = false; };
+  }, [focusItem]);
+
+  useEffect(() => {
+    if (!focusMaterialID || tab !== "materials" || materials.length === 0) return;
+    document.getElementById(`material-row-${focusMaterialID}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [focusMaterialID, tab, materials.length]);
 
   async function load() {
     setLoading(true);
@@ -313,7 +342,7 @@ export function Inventory({ me }: Props) {
       <section className="page-toolbar">
         <div className="segmented">
           {tabs.filter((t) => t.show).map((t) => (
-            <button key={t.key} className={tab === t.key ? "active" : ""} onClick={() => setTab(t.key)}>{t.label}</button>
+            <button key={t.key} className={tab === t.key ? "active" : ""} onClick={() => { setTab(t.key); setFocusMaterialID(null); }}>{t.label}</button>
           ))}
         </div>
         {tab === "products" && canCreateProduct && <button className="btn btn-primary" onClick={() => setShowProductForm((v) => !v)}>{showProductForm ? "Close" : "New product"}</button>}
@@ -424,7 +453,7 @@ export function Inventory({ me }: Props) {
             <PageEmpty title="No materials yet" description="Add yarn, fabric, packaging or consumables to track stock." />
           ) : (
             <div className="table-wrap"><table><thead><tr><th>Code</th><th>Material</th><th>Unit</th><th>Tracking</th><th className="num">Reorder level</th><th className="num">Standard cost</th><th>Status</th></tr></thead>
-              <tbody>{materials.map((m) => <tr key={m.id}><td className="mono">{m.code}</td><td><strong>{m.name}</strong></td><td>{units.find((u) => u.id === m.base_unit_id)?.code ?? "—"}</td><td>{humanize(m.tracking_mode)}</td><td className="num">{Number(m.reorder_level)}</td><td className="num">{formatMoney(m.standard_cost)}</td><td><span className={`badge ${statusTone(m.status)}`}>{m.status}</span></td><td><a className="link small" href={opsApi.labelURL("material", [m.id])}>Label</a></td></tr>)}</tbody>
+              <tbody>{materials.map((m) => <tr key={m.id} id={`material-row-${m.id}`} className={focusMaterialID === m.id ? "is-focused" : undefined}><td className="mono">{m.code}</td><td><strong>{m.name}</strong></td><td>{units.find((u) => u.id === m.base_unit_id)?.code ?? "—"}</td><td>{humanize(m.tracking_mode)}</td><td className="num">{Number(m.reorder_level)}</td><td className="num">{formatMoney(m.standard_cost)}</td><td><span className={`badge ${statusTone(m.status)}`}>{m.status}</span></td><td><a className="link small" href={opsApi.labelURL("material", [m.id])}>Label</a></td></tr>)}</tbody>
             </table></div>
           )}
         </section>

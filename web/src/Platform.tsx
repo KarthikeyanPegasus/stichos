@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { AlertRule, ApiError, DPAAcceptance, FeatureFlag, ImpersonationEvent, Me, PlatformAlert, PlatformCoupon, PlatformMetrics, PlatformPlan, PlatformTenant, ServiceIncident, platformApi, setImpersonationToken } from "./api";
+import { AlertRule, ApiError, DPAAcceptance, FeatureFlag, ImpersonationEvent, Me, PlatformAlert, PlatformCoupon, PlatformMetrics, PlatformPaymentProvider, PlatformPlan, PlatformSignupDefaults, PlatformTenant, ServiceIncident, platformApi, setImpersonationToken } from "./api";
 import { formatDate, formatMoney, humanize, statusTone } from "./format";
 import { TenantHealth } from "./TenantHealth";
 import { Partners } from "./Partners";
@@ -34,6 +34,11 @@ export function Platform({ me }: Props) {
     title: "", severity: "minor", status: "investigating", impact_summary: "", components: [] as string[],
   });
   const [plans, setPlans] = useState<PlatformPlan[]>([]);
+  const [signupDefaults, setSignupDefaults] = useState<PlatformSignupDefaults | null>(null);
+  const [signupForm, setSignupForm] = useState({ default_plan_code: "starter", trial_days: "14" });
+  const [razorpay, setRazorpay] = useState<PlatformPaymentProvider | null>(null);
+  const [paymentForm, setPaymentForm] = useState({ enabled: false, key_id: "", key_secret: "", webhook_secret: "" });
+  const [paymentSaving, setPaymentSaving] = useState(false);
   const [coupons, setCoupons] = useState<PlatformCoupon[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -62,14 +67,32 @@ export function Platform({ me }: Props) {
   async function load() {
     setLoading(true); setError(null);
     try {
-      const [tenantRes, planRes, metricRes] = await Promise.all([
+      const [tenantRes, planRes, metricRes, defaultsRes, paymentRes] = await Promise.all([
         platformApi.tenants(),
         platformApi.plans().catch(() => null),
         platformApi.metrics().catch(() => null),
+        platformApi.signupDefaults().catch(() => null),
+        platformApi.paymentProvider("razorpay").catch(() => null),
       ]);
       setTenants(tenantRes.data);
       setPlans(planRes?.data ?? []);
       setMetrics(metricRes?.data ?? null);
+      if (defaultsRes?.data) {
+        setSignupDefaults(defaultsRes.data);
+        setSignupForm({
+          default_plan_code: defaultsRes.data.default_plan_code,
+          trial_days: String(defaultsRes.data.trial_days),
+        });
+      }
+      if (paymentRes?.data) {
+        setRazorpay(paymentRes.data);
+        setPaymentForm({
+          enabled: paymentRes.data.enabled,
+          key_id: paymentRes.data.key_id,
+          key_secret: "",
+          webhook_secret: "",
+        });
+      }
       setCoupons((await platformApi.coupons().catch(() => null))?.data ?? []);
       setImpersonationEvents((await platformApi.impersonationEvents().catch(() => null))?.data ?? []);
       setDpaAcceptances((await platformApi.dpaAcceptances().catch(() => null))?.data ?? []);
@@ -140,6 +163,48 @@ export function Platform({ me }: Props) {
     } catch (err) {
       setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not start impersonation.");
     }
+  }
+
+  async function savePaymentProvider(event: FormEvent) {
+    event.preventDefault();
+    setPaymentSaving(true); setError(null); setNotice(null);
+    try {
+      const result = await platformApi.savePaymentProvider("razorpay", paymentForm);
+      setRazorpay(result.data);
+      setPaymentForm({
+        enabled: result.data.enabled,
+        key_id: result.data.key_id,
+        key_secret: "",
+        webhook_secret: "",
+      });
+      setNotice("Razorpay settings saved.");
+    } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not save Razorpay settings."); }
+    finally { setPaymentSaving(false); }
+  }
+
+  async function testPaymentProvider() {
+    setError(null); setNotice(null);
+    try {
+      await platformApi.testPaymentProvider("razorpay");
+      setNotice("Razorpay connection verified.");
+    } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not verify Razorpay."); }
+  }
+
+  async function saveSignupDefaults(event: FormEvent) {
+    event.preventDefault();
+    setError(null); setNotice(null);
+    try {
+      const result = await platformApi.saveSignupDefaults({
+        default_plan_code: signupForm.default_plan_code,
+        trial_days: Number(signupForm.trial_days) || 0,
+      });
+      setSignupDefaults(result.data);
+      setSignupForm({
+        default_plan_code: result.data.default_plan_code,
+        trial_days: String(result.data.trial_days),
+      });
+      setNotice("New signup defaults saved.");
+    } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not save the signup defaults."); }
   }
 
   async function createPlan(event: FormEvent) {
@@ -531,7 +596,74 @@ export function Platform({ me }: Props) {
       {tab === "plans" && (
         <>
           <section className="card">
-            <div className="card-head"><div><h3>Plans &amp; pricing</h3><p className="muted">Set price, billing interval, trial and the user/location limits enforced at signup and usage.</p></div></div>
+            <div className="card-head">
+              <div>
+                <h3>Plan payments · Razorpay</h3>
+                <p className="muted">Platform-owned Razorpay account used for plan purchases, upgrades and renewal checkouts. Tenant invoice payment links continue to use each tenant's own integration.</p>
+              </div>
+              <span className={`badge ${razorpay?.enabled ? "badge-success" : "badge-warning"}`}>{razorpay?.enabled ? "Enabled" : "Not configured"}</span>
+            </div>
+            {razorpay?.status_message && <div className="alert alert-warning">{razorpay.status_message}</div>}
+            <form className="stack" onSubmit={savePaymentProvider}>
+              <div className="form-grid">
+                <label>Razorpay Key ID<input value={paymentForm.key_id} onChange={(event) => setPaymentForm({ ...paymentForm, key_id: event.target.value })} placeholder="rzp_live_..." /></label>
+                <label>Key Secret<input type="password" value={paymentForm.key_secret} onChange={(event) => setPaymentForm({ ...paymentForm, key_secret: event.target.value })} placeholder={razorpay?.key_secret_set ? "Saved · leave blank to keep" : "Required"} /></label>
+                <label>Webhook secret<input type="password" value={paymentForm.webhook_secret} onChange={(event) => setPaymentForm({ ...paymentForm, webhook_secret: event.target.value })} placeholder={razorpay?.webhook_secret_set ? "Saved · leave blank to keep" : "Required"} /></label>
+                <label className="checkbox"><input type="checkbox" checked={paymentForm.enabled} onChange={(event) => setPaymentForm({ ...paymentForm, enabled: event.target.checked })} /> Enable Razorpay for plan purchases</label>
+                <div className="span-2">
+                  <label>Webhook URL</label>
+                  <div className="inline-form">
+                    <input readOnly value={razorpay?.webhook_url ?? ""} />
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={async () => {
+                      if (!razorpay?.webhook_url) return;
+                      try {
+                        await navigator.clipboard.writeText(razorpay.webhook_url);
+                        setNotice("Webhook URL copied.");
+                      } catch { /* clipboard unavailable */ }
+                    }}>Copy</button>
+                  </div>
+                </div>
+              </div>
+              <div className="form-actions">
+                <button className="btn btn-primary" type="submit" disabled={paymentSaving}>{paymentSaving ? "Saving…" : "Save Razorpay"}</button>
+                <button className="btn btn-ghost" type="button" onClick={() => void testPaymentProvider()}>Test connection</button>
+                <span className="muted small">Razorpay dashboard → Webhooks: subscribe to <code>payment_link.paid</code>.</span>
+              </div>
+            </form>
+          </section>
+
+          <section className="card">
+            <div className="card-head">
+              <div>
+                <h3>New signup defaults</h3>
+                <p className="muted">The plan and trial applied when a user creates a new workspace. Existing tenants keep their current subscription.</p>
+              </div>
+              {signupDefaults?.updated_at && <span className="muted small">Updated {new Date(signupDefaults.updated_at).toLocaleString()}</span>}
+            </div>
+            <form className="form-grid" onSubmit={saveSignupDefaults}>
+              <label>
+                Default plan
+                <select value={signupForm.default_plan_code} onChange={(event) => setSignupForm({ ...signupForm, default_plan_code: event.target.value })} required>
+                  {plans.map((plan) => (
+                    <option key={plan.code} value={plan.code} disabled={plan.status !== "active"}>
+                      {plan.name} · {plan.code}{plan.status === "active" ? "" : " (inactive)"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Trial days
+                <input type="number" min={1} max={365} value={signupForm.trial_days} onChange={(event) => setSignupForm({ ...signupForm, trial_days: event.target.value })} required />
+              </label>
+              <div className="form-actions span-2">
+                <button className="btn btn-primary" type="submit">Save signup defaults</button>
+                <span className="muted small">Password and Google signups both use these defaults. Trial days must be 1–365.</span>
+              </div>
+            </form>
+          </section>
+
+          <section className="card">
+            <div className="card-head"><div><h3>Plans &amp; pricing</h3><p className="muted">Set price, billing interval and the user/location limits enforced at signup and usage. New workspaces use the signup defaults above.</p></div></div>
             <div className="plan-grid">
               {plans.map((plan) => {
                 const users = plan.entitlements.find((ent) => ent.feature_key === "users");
@@ -546,7 +678,7 @@ export function Platform({ me }: Props) {
                     <ul className="plan-limits">
                       <li><span>Users</span><strong>{users?.limit_value ?? "Unlimited"}</strong></li>
                       <li><span>Locations</span><strong>{locations?.limit_value ?? "Unlimited"}</strong></li>
-                      <li><span>Trial</span><strong>{plan.trial_days} days</strong></li>
+                      <li><span>Plan trial (reference)</span><strong>{plan.trial_days} days</strong></li>
                       <li><span>Active coupons</span><strong>{coupons.filter((coupon) => coupon.status === "active" && (!coupon.plan_id || coupon.plan_code === plan.code)).length}</strong></li>
                       <li><span>Enforcement</span><strong>{humanize(users?.enforcement || "block")}</strong></li>
                     </ul>
@@ -613,7 +745,7 @@ export function Platform({ me }: Props) {
                     <label>Billing interval<select value={editForm.billing_interval} onChange={(e) => setEditForm({ ...editForm, billing_interval: e.target.value })}><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label>
                     <label>GST rate %<input inputMode="decimal" value={editForm.tax_rate} onChange={(e) => setEditForm({ ...editForm, tax_rate: e.target.value })} /></label>
                     <label>HSN/SAC<input value={editForm.hsn_sac} onChange={(e) => setEditForm({ ...editForm, hsn_sac: e.target.value })} /></label>
-                    <label>Trial days<input type="number" min={0} max={90} value={editForm.trial_days} onChange={(e) => setEditForm({ ...editForm, trial_days: e.target.value })} /></label>
+                    <label>Reference trial days<input type="number" min={0} max={90} value={editForm.trial_days} onChange={(e) => setEditForm({ ...editForm, trial_days: e.target.value })} /></label>
                     <label>Status<select value={editForm.status} onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
                     <label>Users limit<input inputMode="numeric" value={editForm.users} onChange={(e) => setEditForm({ ...editForm, users: e.target.value })} placeholder="Unlimited" /></label>
                     <label>Locations limit<input inputMode="numeric" value={editForm.locations} onChange={(e) => setEditForm({ ...editForm, locations: e.target.value })} placeholder="Unlimited" /></label>
@@ -638,7 +770,7 @@ export function Platform({ me }: Props) {
               <label>Interval<select value={planForm.billing_interval} onChange={(e) => setPlanForm({ ...planForm, billing_interval: e.target.value })}><option value="monthly">Monthly</option><option value="yearly">Yearly</option></select></label>
               <label>GST rate %<input inputMode="decimal" value={planForm.tax_rate} onChange={(e) => setPlanForm({ ...planForm, tax_rate: e.target.value })} /></label>
               <label>HSN/SAC<input value={planForm.hsn_sac} onChange={(e) => setPlanForm({ ...planForm, hsn_sac: e.target.value })} /></label>
-              <label>Trial days<input inputMode="numeric" value={planForm.trial_days} onChange={(e) => setPlanForm({ ...planForm, trial_days: e.target.value })} /></label>
+              <label>Reference trial days<input inputMode="numeric" value={planForm.trial_days} onChange={(e) => setPlanForm({ ...planForm, trial_days: e.target.value })} /></label>
               <label>Users<input inputMode="numeric" value={planForm.users} onChange={(e) => setPlanForm({ ...planForm, users: e.target.value })} placeholder="∞" /></label>
               <label>Locations<input inputMode="numeric" value={planForm.locations} onChange={(e) => setPlanForm({ ...planForm, locations: e.target.value })} placeholder="∞" /></label>
               <button className="btn btn-primary" type="submit">Create plan</button>

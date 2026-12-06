@@ -98,7 +98,7 @@ Priority: **P0** = blocks paid adoption or creates material risk; **P1** = neede
 | G-07 (implemented) | Support tickets, in-app messaging and status page | Provider, tenant | Support runs on email/WhatsApp; no SLA evidence | Threaded tickets with requester/support replies, priorities, statuses, assignees, platform queue, priority-based SLA policies, first-response/resolution due times, breach/at-risk tracking, tenant and platform SLA summaries, status-page links and SLA UI |
 | G-08 (implemented) | Time-bound, consented, audited tenant impersonation | Provider, auditor | Support cannot safely reproduce issues | Platform-admin sessions with 5–60 minute expiry, required reason, visible banner, wildcard tenant scope, start/end audit rows and an impersonation audit log |
 | G-09 | Reseller/partner and affiliate support | Provider | Limits distribution | Not present |
-| G-10 | Tenant custom domain and sender identity | Provider, owner | `order.<domain>` only; email comes from shared sender | Subdomains only |
+| G-10 | Tenant custom domain and sender identity | Provider, owner | `order-sewio.<domain>` only; email comes from shared sender | Subdomains only |
 
 ### 5.2 Onboarding and adoption
 

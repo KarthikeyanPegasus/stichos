@@ -48,7 +48,7 @@ func TestSubscriptionAutomaticChargeAndRetry(t *testing.T) {
 
 	resp, body := env.do(t, http.MethodGet, "/api/v1/settings/subscription/charge-attempts", token, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"status":"failed"`) ||
-		!strings.Contains(string(body), "No payment provider is connected") {
+		!strings.Contains(string(body), "No platform payment provider is configured") {
 		t.Fatalf("charge attempts: %d %s", resp.StatusCode, body)
 	}
 	var attemptsOut struct {

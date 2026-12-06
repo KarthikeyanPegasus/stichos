@@ -1,7 +1,7 @@
 export type ShortcutPage =
   | "overview" | "orders" | "quotations" | "calendar" | "production" | "planning"
   | "workforce" | "machines" | "quality" | "customers" | "inventory" | "procurement"
-  | "billing" | "reports" | "documents" | "support" | "settings" | "notifications";
+  | "billing" | "reports" | "documents" | "settings" | "notifications";
 
 export type NavigationShortcut = { key: string; page: ShortcutPage; label: string };
 

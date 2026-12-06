@@ -29,80 +29,19 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 		a.fail(w, r, err)
 		return
 	}
-	req.PlanID = strings.TrimSpace(req.PlanID)
-	req.CouponCode = strings.ToUpper(strings.TrimSpace(req.CouponCode))
-	if req.PlanID == "" {
-		a.fail(w, r, invalid("plan_id", "REQUIRED", "Choose a plan."))
-		return
-	}
-	var priceRaw, currency, interval, taxRateRaw string
-	if err := a.pool.QueryRow(r.Context(), `
-		SELECT price::text, currency, billing_interval, tax_rate::text FROM plans
-		WHERE id = $1 AND status = 'active'`, req.PlanID).Scan(&priceRaw, &currency, &interval, &taxRateRaw); err != nil {
-		a.fail(w, r, invalid("plan_id", "NOT_FOUND", "Plan was not found."))
-		return
-	}
-	price := decimal.RequireFromString(priceRaw)
-	discount := decimal.Zero
-	var couponID *string
-	if req.CouponCode != "" {
-		var id, couponPlanID, discountType, discountValue string
-		var maxRedemptions *int
-		var redeemed int
-		err := a.pool.QueryRow(r.Context(), `
-			SELECT id, COALESCE(plan_id::text,''), discount_type, discount_value::text,
-			       max_redemptions, redeemed_count
-			FROM plan_coupons
-			WHERE upper(code) = $1 AND status = 'active'
-			  AND (starts_at IS NULL OR starts_at <= now())
-			  AND (ends_at IS NULL OR ends_at >= now())
-			  AND (max_redemptions IS NULL OR redeemed_count < max_redemptions)`,
-			req.CouponCode).Scan(&id, &couponPlanID, &discountType, &discountValue, &maxRedemptions, &redeemed)
-		if err != nil {
-			a.fail(w, r, invalid("coupon_code", "INVALID", "This coupon is not active or has expired."))
-			return
-		}
-		if couponPlanID != "" && couponPlanID != req.PlanID {
-			a.fail(w, r, invalid("coupon_code", "PLAN_MISMATCH", "This coupon does not apply to the selected plan."))
-			return
-		}
-		couponID = &id
-		value := decimal.RequireFromString(discountValue)
-		if discountType == "percent" {
-			discount = price.Mul(value).Div(decimal.NewFromInt(100))
-		} else {
-			discount = value
-		}
-		if discount.GreaterThan(price) {
-			discount = price
-		}
-	}
-	amount := price.Sub(discount).Round(2)
-	if amount.IsNegative() {
-		amount = decimal.Zero
-	}
-	taxRate := decimal.RequireFromString(taxRateRaw)
-	taxAmount := amount.Mul(taxRate).Div(decimal.NewFromInt(100)).Round(2)
-	totalAmount := amount.Add(taxAmount)
-	placeOfSupply := a.tenantGSTState(r.Context(), p.ActiveTenant.ID)
-	supplyType := "intra"
-	supplierState := strings.ToUpper(strings.TrimSpace(a.cfg.PlatformGSTStateCode))
-	if supplierState != "" && placeOfSupply != "" && placeOfSupply != supplierState {
-		supplyType = "inter"
-	}
-
-	var checkoutID string
-	if err := a.pool.QueryRow(r.Context(), `
-		INSERT INTO subscription_checkouts
-			(tenant_id, plan_id, coupon_id, coupon_code, gross_amount, discount_amount, amount,
-			 tax_amount, total_amount, currency, place_of_supply, supply_type, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),$12,$13) RETURNING id`,
-		p.ActiveTenant.ID, req.PlanID, couponID, nullIfEmpty(req.CouponCode), price.StringFixed(4),
-		discount.StringFixed(4), amount.StringFixed(4), taxAmount.StringFixed(4),
-		totalAmount.StringFixed(4), currency, placeOfSupply, supplyType, p.User.ID).Scan(&checkoutID); err != nil {
+	pricing, err := a.createSubscriptionCheckout(r.Context(), p.ActiveTenant.ID, p.User.ID, req.PlanID, req.CouponCode)
+	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
+	checkoutID := pricing.ID
+	currency := pricing.Currency
+	interval := pricing.Interval
+	planName := pricing.PlanName
+	amount := pricing.Amount
+	taxAmount := pricing.TaxAmount
+	totalAmount := pricing.TotalAmount
+	discount := pricing.Discount
 
 	if totalAmount.IsZero() {
 		if err := a.activateSubscriptionCheckout(r.Context(), p.ActiveTenant.ID, checkoutID, ""); err != nil {
@@ -117,22 +56,15 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	var provider string
-	var rawConfig []byte
-	if err := a.pool.QueryRow(r.Context(), `
-		SELECT provider, config FROM tenant_integrations
-		WHERE tenant_id = $1 AND category = 'payment' AND enabled
-		ORDER BY provider LIMIT 1`, p.ActiveTenant.ID).Scan(&provider, &rawConfig); err != nil {
-		a.fail(w, r, invalid("provider", "NOT_CONFIGURED", "Connect a payment provider in Settings → Integrations before upgrading."))
-		return
-	}
-	config, err := a.decodeIntegrationConfig(rawConfig)
-	if err != nil {
-		a.fail(w, r, invalid("provider", "CONFIGURATION_ERROR", "Payment credentials could not be read."))
+	provider := "razorpay"
+	config, enabled, err := a.platformPaymentConfig(r.Context(), provider)
+	if err != nil || !enabled {
+		a.fail(w, r, invalid("provider", "NOT_CONFIGURED", "Razorpay is not configured for platform plan payments yet. Contact your platform administrator."))
 		return
 	}
 	result, err := integrations.CreateCheckout(r.Context(), provider, config, integrations.CheckoutRequest{
-		Description: "Sewio subscription checkout",
+		InvoiceID:   checkoutID,
+		Description: "Sewio " + planName + " subscription",
 		Amount:      totalAmount,
 		Currency:    currency,
 		SuccessURL:  a.cfg.FrontendURL + "/?billing=success",
@@ -165,6 +97,98 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 		"total_amount": totalAmount.StringFixed(2), "currency": currency,
 		"discount": discount.StringFixed(2), "plan_interval": interval,
 	}, nil)
+}
+
+type subscriptionCheckoutPricing struct {
+	ID            string
+	PlanID        string
+	PlanName      string
+	Currency      string
+	Interval      string
+	Price         decimal.Decimal
+	Discount      decimal.Decimal
+	Amount        decimal.Decimal
+	TaxAmount     decimal.Decimal
+	TotalAmount   decimal.Decimal
+	PlaceOfSupply string
+	SupplyType    string
+}
+
+func (a *API) createSubscriptionCheckout(ctx context.Context, tenantID, userID, planID, couponCode string) (subscriptionCheckoutPricing, error) {
+	planID = strings.TrimSpace(planID)
+	couponCode = strings.ToUpper(strings.TrimSpace(couponCode))
+	if planID == "" {
+		return subscriptionCheckoutPricing{}, invalid("plan_id", "REQUIRED", "Choose a plan.")
+	}
+	var priceRaw, currency, interval, taxRateRaw, planName string
+	if err := a.pool.QueryRow(ctx, `
+		SELECT price::text, currency, billing_interval, tax_rate::text, name FROM plans
+		WHERE id = $1 AND status = 'active'`, planID).Scan(&priceRaw, &currency, &interval, &taxRateRaw, &planName); err != nil {
+		return subscriptionCheckoutPricing{}, invalid("plan_id", "NOT_FOUND", "Plan was not found.")
+	}
+	price := decimal.RequireFromString(priceRaw)
+	discount := decimal.Zero
+	var couponID *string
+	if couponCode != "" {
+		var id, couponPlanID, discountType, discountValue string
+		var maxRedemptions *int
+		var redeemed int
+		err := a.pool.QueryRow(ctx, `
+			SELECT id, COALESCE(plan_id::text,''), discount_type, discount_value::text,
+			       max_redemptions, redeemed_count
+			FROM plan_coupons
+			WHERE upper(code) = $1 AND status = 'active'
+			  AND (starts_at IS NULL OR starts_at <= now())
+			  AND (ends_at IS NULL OR ends_at >= now())
+			  AND (max_redemptions IS NULL OR redeemed_count < max_redemptions)`,
+			couponCode).Scan(&id, &couponPlanID, &discountType, &discountValue, &maxRedemptions, &redeemed)
+		if err != nil {
+			return subscriptionCheckoutPricing{}, invalid("coupon_code", "INVALID", "This coupon is not active or has expired.")
+		}
+		if couponPlanID != "" && couponPlanID != planID {
+			return subscriptionCheckoutPricing{}, invalid("coupon_code", "PLAN_MISMATCH", "This coupon does not apply to the selected plan.")
+		}
+		couponID = &id
+		value := decimal.RequireFromString(discountValue)
+		if discountType == "percent" {
+			discount = price.Mul(value).Div(decimal.NewFromInt(100))
+		} else {
+			discount = value
+		}
+		if discount.GreaterThan(price) {
+			discount = price
+		}
+	}
+	amount := price.Sub(discount).Round(2)
+	if amount.IsNegative() {
+		amount = decimal.Zero
+	}
+	taxRate := decimal.RequireFromString(taxRateRaw)
+	taxAmount := amount.Mul(taxRate).Div(decimal.NewFromInt(100)).Round(2)
+	totalAmount := amount.Add(taxAmount)
+	placeOfSupply := a.tenantGSTState(ctx, tenantID)
+	supplyType := "intra"
+	supplierState := strings.ToUpper(strings.TrimSpace(a.cfg.PlatformGSTStateCode))
+	if supplierState != "" && placeOfSupply != "" && placeOfSupply != supplierState {
+		supplyType = "inter"
+	}
+
+	pricing := subscriptionCheckoutPricing{
+		PlanID: planID, PlanName: planName, Currency: currency, Interval: interval,
+		Price: price, Discount: discount, Amount: amount, TaxAmount: taxAmount,
+		TotalAmount: totalAmount, PlaceOfSupply: placeOfSupply, SupplyType: supplyType,
+	}
+	if err := a.pool.QueryRow(ctx, `
+		INSERT INTO subscription_checkouts
+			(tenant_id, plan_id, coupon_id, coupon_code, gross_amount, discount_amount, amount,
+			 tax_amount, total_amount, currency, place_of_supply, supply_type, created_by)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),$12,$13) RETURNING id`,
+		tenantID, planID, couponID, nullIfEmpty(couponCode), price.StringFixed(4),
+		discount.StringFixed(4), amount.StringFixed(4), taxAmount.StringFixed(4),
+		totalAmount.StringFixed(4), currency, placeOfSupply, supplyType, userID).Scan(&pricing.ID); err != nil {
+		return subscriptionCheckoutPricing{}, err
+	}
+	return pricing, nil
 }
 
 func (a *API) tenantGSTState(ctx context.Context, tenantID string) string {

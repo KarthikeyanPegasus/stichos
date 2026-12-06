@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -643,8 +645,13 @@ func (a *API) handlePublicStorefrontMedia(w http.ResponseWriter, r *http.Request
 }
 
 type storefrontOrderLine struct {
-	ProductID string `json:"product_id"`
-	Quantity  string `json:"quantity"`
+	ProductID       string `json:"product_id"`
+	Description     string `json:"description"`
+	Quantity        string `json:"quantity"`
+	Unit            string `json:"unit"`
+	UnitRate        string `json:"unit_rate"`
+	TaxRate         string `json:"tax_rate"`
+	DiscountPercent string `json:"discount_percent"`
 }
 
 type storefrontOrderRequest struct {
@@ -654,13 +661,22 @@ type storefrontOrderRequest struct {
 		Phone   string `json:"phone"`
 		Company string `json:"company"`
 	} `json:"customer"`
-	Lines            []storefrontOrderLine `json:"lines"`
-	Notes            string                `json:"notes"`
-	RequestedDate    string                `json:"requested_date"`
-	CustomerPONumber string                `json:"customer_po_number"`
-	DeliveryAddress  string                `json:"delivery_address"`
-	ShippingTerms    string                `json:"shipping_terms"`
-	Currency         string                `json:"currency"`
+	Lines               []storefrontOrderLine `json:"lines"`
+	Notes               string                `json:"notes"`
+	RequestedDate       string                `json:"requested_date"`
+	CustomerPONumber    string                `json:"customer_po_number"`
+	DeliveryAddress     string                `json:"delivery_address"`
+	ShippingTerms       string                `json:"shipping_terms"`
+	Priority            string                `json:"priority"`
+	GSM                 string                `json:"gsm"`
+	MillName            string                `json:"mill_name"`
+	YarnThicknessCounts string                `json:"yarn_thickness_counts"`
+	YarnBagCount        string                `json:"yarn_bag_count"`
+	ErrorRate           string                `json:"error_rate"`
+	RollWeight          string                `json:"roll_weight"`
+	LoopLength          string                `json:"loop_length"`
+	Texture             string                `json:"texture"`
+	Currency            string                `json:"currency"`
 }
 
 func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request) {
@@ -682,9 +698,66 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 	req.CustomerPONumber = strings.TrimSpace(req.CustomerPONumber)
 	req.DeliveryAddress = strings.TrimSpace(req.DeliveryAddress)
 	req.ShippingTerms = strings.TrimSpace(req.ShippingTerms)
+	req.Priority = strings.ToLower(strings.TrimSpace(req.Priority))
+	req.GSM = strings.TrimSpace(req.GSM)
+	req.MillName = strings.TrimSpace(req.MillName)
+	req.YarnThicknessCounts = strings.TrimSpace(req.YarnThicknessCounts)
+	req.YarnBagCount = strings.TrimSpace(req.YarnBagCount)
+	req.ErrorRate = strings.TrimSpace(req.ErrorRate)
+	req.RollWeight = strings.TrimSpace(req.RollWeight)
+	req.LoopLength = strings.TrimSpace(req.LoopLength)
+	req.Texture = strings.TrimSpace(req.Texture)
 	if len(req.CustomerPONumber) > 80 || len(req.DeliveryAddress) > 500 || len(req.ShippingTerms) > 160 {
 		a.fail(w, r, invalid("customer_po_number", "TOO_LONG", "The PO number, address or shipping terms are too long."))
 		return
+	}
+	if req.Priority == "" {
+		req.Priority = "normal"
+	}
+	switch req.Priority {
+	case "low", "normal", "high", "urgent":
+	default:
+		a.fail(w, r, invalid("priority", "INVALID", "Priority must be low, normal, high or urgent."))
+		return
+	}
+	gsm, err := optionalDecimal(req.GSM, "gsm", decimal.Zero, decimal.NewFromInt(100000))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	errorRate, err := optionalDecimal(req.ErrorRate, "error_rate", decimal.Zero, decimal.NewFromInt(100))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	rollWeight, err := optionalDecimal(req.RollWeight, "roll_weight", decimal.Zero, decimal.NewFromInt(1000000))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var yarnBagCount *int
+	if req.YarnBagCount != "" {
+		n, convErr := strconv.Atoi(req.YarnBagCount)
+		if convErr != nil || n < 0 {
+			a.fail(w, r, invalid("yarn_bag_count", "INVALID", "Yarn bag count must be a non-negative whole number."))
+			return
+		}
+		yarnBagCount = &n
+	}
+	for _, field := range []struct {
+		name  string
+		value string
+		limit int
+	}{
+		{"mill_name", req.MillName, 200},
+		{"yarn_thickness_counts", req.YarnThicknessCounts, 60},
+		{"loop_length", req.LoopLength, 200},
+		{"texture", req.Texture, 200},
+	} {
+		if len(field.value) > field.limit {
+			a.fail(w, r, invalid(field.name, "TOO_LONG", "One of the specification fields is too long."))
+			return
+		}
 	}
 	if req.Customer.Name == "" || len(req.Customer.Name) > 200 {
 		a.fail(w, r, invalid("customer.name", "REQUIRED", "Add your name so the team can reach you."))
@@ -715,7 +788,7 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 		orderingActive bool
 		currenciesRaw  []byte
 	)
-	err := a.pool.QueryRow(r.Context(), `
+	err = a.pool.QueryRow(r.Context(), `
 		SELECT t.id, t.default_currency, s.lead_time_days, s.min_order_value::text, s.ordering_enabled,
 		       s.supported_currencies
 		FROM tenants t
@@ -813,36 +886,80 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 		}
 
 		type resolvedLine struct {
-			name    string
-			unit    string
-			qty     decimal.Decimal
-			rate    decimal.Decimal
-			taxRate decimal.Decimal
-			subtax  decimal.Decimal
-			tax     decimal.Decimal
-			total   decimal.Decimal
+			description string
+			unit        string
+			qty         decimal.Decimal
+			rate        decimal.Decimal
+			taxRate     decimal.Decimal
+			discountPct decimal.Decimal
+			discount    decimal.Decimal
+			taxable     decimal.Decimal
+			tax         decimal.Decimal
+			total       decimal.Decimal
 		}
 		resolved := make([]resolvedLine, 0, len(req.Lines))
 		subtotal := decimal.Zero
+		discountTotal := decimal.Zero
 		taxTotal := decimal.Zero
 		for _, line := range req.Lines {
 			item, ok := catalogue[line.ProductID]
 			if !ok {
 				return invalid("lines", "INVALID", "One of the products is no longer available.")
 			}
+			description := strings.TrimSpace(line.Description)
+			if description == "" {
+				description = item.Name
+			}
+			if len(description) > 500 {
+				return invalid("lines", "TOO_LONG", "Each line description must be 500 characters or fewer.")
+			}
+			unit := strings.TrimSpace(line.Unit)
+			if unit == "" {
+				unit = item.Unit
+			}
+			if len(unit) > 20 {
+				return invalid("lines", "TOO_LONG", "Each line unit must be 20 characters or fewer.")
+			}
 			qty, parseErr := parseDecimal(line.Quantity, "quantity", decimal.Zero, decimal.NewFromInt(1_000_000), false)
 			if parseErr != nil {
 				return parseErr
 			}
-			lineSubtotal := qty.Mul(item.Rate)
-			tax := lineSubtotal.Mul(item.TaxRate).Div(decimal.NewFromInt(100))
-			subtotal = subtotal.Add(lineSubtotal)
+			rate := item.Rate
+			if raw := strings.TrimSpace(line.UnitRate); raw != "" {
+				parsed, rateErr := parseDecimal(raw, "unit_rate", decimal.Zero, decimal.NewFromInt(1_000_000_000_000), true)
+				if rateErr != nil {
+					return rateErr
+				}
+				rate = parsed
+			}
+			taxRate := item.TaxRate
+			if raw := strings.TrimSpace(line.TaxRate); raw != "" {
+				parsed, taxErr := parseDecimal(raw, "tax_rate", decimal.Zero, decimal.NewFromInt(100), true)
+				if taxErr != nil {
+					return taxErr
+				}
+				taxRate = parsed
+			}
+			discountPct := decimal.Zero
+			if raw := strings.TrimSpace(line.DiscountPercent); raw != "" {
+				parsed, discountErr := parseDecimal(raw, "discount_percent", decimal.Zero, decimal.NewFromInt(100), true)
+				if discountErr != nil {
+					return discountErr
+				}
+				discountPct = parsed
+			}
+			gross := qty.Mul(rate)
+			discount := gross.Mul(discountPct).Div(decimal.NewFromInt(100))
+			taxable := gross.Sub(discount)
+			tax := taxable.Mul(taxRate).Div(decimal.NewFromInt(100))
+			subtotal = subtotal.Add(gross)
+			discountTotal = discountTotal.Add(discount)
 			taxTotal = taxTotal.Add(tax)
-			resolved = append(resolved, resolvedLine{name: item.Name, unit: item.Unit, qty: qty,
-				rate: item.Rate, taxRate: item.TaxRate, subtax: lineSubtotal, tax: tax,
-				total: lineSubtotal.Add(tax)})
+			resolved = append(resolved, resolvedLine{description: description, unit: unit, qty: qty,
+				rate: rate, taxRate: taxRate, discountPct: discountPct, discount: discount,
+				taxable: taxable, tax: tax, total: taxable.Add(tax)})
 		}
-		grandTotal = subtotal.Add(taxTotal)
+		grandTotal = subtotal.Sub(discountTotal).Add(taxTotal)
 		if minOrder.IsPositive() && grandTotal.LessThan(minOrder) {
 			return invalid("lines", "MIN_ORDER", "The minimum order value is "+moneyString(minOrder)+".")
 		}
@@ -930,13 +1047,19 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO sales_orders
 				(tenant_id, order_number, customer_id, received_date, promised_delivery_date,
-				 status, priority, currency, subtotal, tax_total, grand_total,
+				 status, priority, currency, subtotal, discount_total, tax_total, grand_total,
+				 gsm, loop_length, texture, mill_name, yarn_thickness_counts, yarn_bag_count,
+				 error_rate, roll_weight,
 				 customer_po_number, delivery_address, shipping_terms, notes,
 				 specification, specification_snapshot)
-			VALUES ($1,$2,$3,$4,$5,'draft','normal',$6,$7,$8,$9,$10,$11,$12,$13,'{}'::jsonb,'{}'::jsonb)
+			VALUES ($1,$2,$3,$4,$5,'draft',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,'{}'::jsonb,'{}'::jsonb)
 			RETURNING id`,
 			tenantID, number, customerID, received.Format("2006-01-02"), promised.Format("2006-01-02"),
-			currency, subtotal.StringFixed(4), taxTotal.StringFixed(4), grandTotal.StringFixed(4),
+			req.Priority, currency, subtotal.StringFixed(4), discountTotal.StringFixed(4),
+			taxTotal.StringFixed(4), grandTotal.StringFixed(4),
+			gsm, nullIfEmpty(req.LoopLength), nullIfEmpty(req.Texture),
+			nullIfEmpty(req.MillName), nullIfEmpty(req.YarnThicknessCounts), yarnBagCount,
+			errorRate, rollWeight,
 			nullIfEmpty(req.CustomerPONumber), nullIfEmpty(req.DeliveryAddress),
 			nullIfEmpty(req.ShippingTerms), notes).Scan(&orderID); err != nil {
 			return err
@@ -945,10 +1068,11 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO sales_order_lines
 					(tenant_id, order_id, description, quantity, unit, unit_rate, tax_rate,
-					 line_subtotal, tax_amount, line_total, sort_order)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-				tenantID, orderID, line.name, line.qty.String(), line.unit, line.rate.String(),
-				line.taxRate.String(), line.subtax.StringFixed(4), line.tax.StringFixed(4),
+					 discount_percent, discount_amount, line_subtotal, tax_amount, line_total, sort_order)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+				tenantID, orderID, line.description, line.qty.String(), line.unit, line.rate.String(),
+				line.taxRate.String(), line.discountPct.String(), line.discount.StringFixed(4),
+				line.taxable.StringFixed(4), line.tax.StringFixed(4),
 				line.total.StringFixed(4), i); err != nil {
 				return err
 			}
@@ -978,9 +1102,24 @@ func (a *API) handlePublicStorefrontOrder(w http.ResponseWriter, r *http.Request
 }
 
 // cookieDomain returns the Domain attribute for session cookies, letting a
-// session created on auth.<domain> be used by admin.<domain>. Set
+// session created on auth-sewio.<domain> be used by admin-sewio.<domain>. Set
 // COOKIE_DOMAIN=.example.com in production. It is left empty in development
 // because browsers reject a Domain of .localhost for *.localhost hosts.
 func (a *API) cookieDomain(r *http.Request) string {
-	return strings.TrimSpace(a.cfg.CookieDomain)
+	configured := strings.TrimSpace(a.cfg.CookieDomain)
+	if configured == "" {
+		return ""
+	}
+	host := strings.ToLower(r.Host)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(host, ".")
+	domain := strings.TrimPrefix(configured, ".")
+	if host == domain || strings.HasSuffix(host, "."+domain) {
+		return configured
+	}
+	// Local development hosts such as admin.localhost must keep host-only
+	// cookies; browsers reject a .karth.in cookie there.
+	return ""
 }

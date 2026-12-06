@@ -8,6 +8,8 @@ import { AdminLogin } from "./AdminLogin";
 import { AdminConsole } from "./AdminConsole";
 import { AcceptInvitationFlow, ResetPasswordFlow, VerifyEmailFlow } from "./AuthFlows";
 import { Landing } from "./Landing";
+import { LegalPage, type LegalKind } from "./Legal";
+import { CompanyPicker } from "./CompanyPicker";
 import { Storefront } from "./Storefront";
 import { Portal } from "./Portal";
 import { WorkerPortal } from "./WorkerPortal";
@@ -17,6 +19,7 @@ import { currentSite, isLocalHost, siteKind, siteURL } from "./host";
 type Route =
   | { mode: "root" }
   | { mode: "landing" }
+  | { mode: "legal"; kind: LegalKind }
   | { mode: "auth"; slug?: string }
   | { mode: "admin-home" }
   | { mode: "superadmin" }
@@ -43,6 +46,10 @@ function currentRoute(): Route {
   if (path === "/accept-invitation") return { mode: "invite" };
   if (path === "/verify-email") return { mode: "verify" };
 
+  // Public legal pages are hosted on the marketing site and on the plain host.
+  if (path === "/privacy") return { mode: "legal", kind: "privacy" };
+  if (path === "/terms") return { mode: "legal", kind: "terms" };
+
   // Legacy paths keep working on the plain host.
   if (site === "plain") {
     if (path === "/admin") return { mode: "superadmin" };
@@ -63,7 +70,7 @@ function currentRoute(): Route {
     return { mode: "unknown" };
   }
 
-  // admin.<domain>
+  // admin-sewio.<domain>
   if (path === "/") return { mode: "admin-home" };
   if (first && !first.includes("/")) return { mode: "company", slug: first };
   return { mode: "unknown" };
@@ -71,7 +78,7 @@ function currentRoute(): Route {
 
 const REDIRECT_KEY = "sewio.authRedirectAt";
 
-/** Send a signed-out visitor to auth.<domain>, falling back to an inline form. */
+/** Send a signed-out visitor to auth-sewio.<domain>, falling back to an inline form. */
 function redirectToAuth(returnPath = "/") {
   const last = Number(sessionStorage.getItem(REDIRECT_KEY) ?? 0);
   if (Date.now() - last < 8000) return false;
@@ -130,7 +137,7 @@ export default function App() {
     }
   }
 
-  // Resolve a company slug for admin.<domain>/<slug> and auth.<domain>/<slug>.
+  // Resolve a company slug for admin-sewio.<domain>/<slug> and auth-sewio.<domain>/<slug>.
   const slugRoute = route.mode === "company" ? route.slug : route.mode === "auth" ? route.slug : undefined;
   useEffect(() => {
     if (!slugRoute) return;
@@ -158,7 +165,7 @@ export default function App() {
     if (site !== "admin" || me || loading) return;
     if (route.mode !== "admin-home" && route.mode !== "company") return;
     // *.localhost is a separate cookie jar in browsers, so keep the sign-in
-    // form inline in local development instead of bouncing to auth.localhost.
+    // form inline in local development instead of bouncing to auth-sewio.localhost.
     if (isLocalHost()) return;
     const returnPath = route.mode === "company" ? `/${route.slug}` : "/";
     redirectToAuth(returnPath);
@@ -231,6 +238,10 @@ export default function App() {
     );
   }
 
+  if (route.mode === "legal") {
+    return <LegalPage kind={route.kind} />;
+  }
+
   if (route.mode === "landing" || (site === "plain" && route.mode === "root" && !me && !offline)) {
     return <Landing />;
   }
@@ -267,7 +278,7 @@ export default function App() {
     return <VerifyEmailFlow onDone={() => { window.location.href = site === "plain" ? "/" : siteURL("auth"); }} />;
   }
 
-  // auth.<domain>
+  // auth-sewio.<domain>
   if (route.mode === "auth") {
     if (me) {
       return (
@@ -300,7 +311,7 @@ export default function App() {
     return <AuthScreen config={config} onAuthenticated={handleAuthenticated} tenantName={tenant?.name} loginOnly={Boolean(route.slug)} />;
   }
 
-  // superadmin.<domain>
+  // superadmin-sewio.<domain>
   if (route.mode === "superadmin") {
     if (!me) return <AdminLogin onAuthenticated={setMe} />;
     if (!me.platform_admin) {
@@ -359,16 +370,12 @@ export default function App() {
     }
     if (!membership) {
       return (
-        <div className="admin-login-shell">
-          <div className="admin-login-card card">
-            <span className="eyebrow">{tenant.name}</span>
-            <h2>You don't have access</h2>
-            <p className="muted">{me.user.email} is not a member of this company. Ask an owner for an invitation, or switch to another company.</p>
-            <div className="form-actions">
-              <button className="btn btn-primary" onClick={() => void handleLogout()}>Sign in with another account</button>
-            </div>
-          </div>
-        </div>
+        <CompanyPicker
+          memberships={me.memberships ?? []}
+          email={me.user.email}
+          attemptedCompany={tenant.name}
+          onSignOut={() => void handleLogout()}
+        />
       );
     }
     if (switching || me.active_tenant?.slug !== tenant.slug) {
@@ -382,7 +389,7 @@ export default function App() {
     return workspaceFor(me);
   }
 
-  // admin.<domain> root or legacy plain root.
+  // admin-sewio.<domain> root or legacy plain root.
   if (!me) {
     return site === "plain"
       ? <Landing />

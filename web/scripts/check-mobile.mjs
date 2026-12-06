@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 const src = join(process.cwd(), "src");
 const css = await readFile(join(src, "styles.css"), "utf8");
-for (const needle of ["table.mobile-cards", "td::before", "min-height: 44px", "font-size: 16px", "position: fixed; bottom: 0"]) {
+for (const needle of ["table.mobile-cards", "td::before", "min-height: 44px", "font-size: 16px", "position: fixed; bottom: 0", "100dvh", "env(safe-area-inset-bottom)", ".landing-nav-links"]) {
   if (!css.includes(needle)) throw new Error(`missing mobile rule: ${needle}`);
 }
 const helper = await readFile(join(src, "mobileTables.ts"), "utf8");

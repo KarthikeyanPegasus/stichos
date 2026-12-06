@@ -325,7 +325,7 @@ This document maps the implementation to the specification set and records what 
 | GST period closing with totals snapshot | Implemented, tested |
 | E-invoice / e-way bill payload preview and submission queue | Implemented with provider credential gate; real IRN/EWB needs a GSP integration |
 | Orders placed while signed in are linked to the buyer's customer record | Implemented, tested |
-| Central buyer portal at `order.<domain>/` with one sign-in across suppliers | Implemented, tested |
+| Central buyer portal at `order-sewio.<domain>/` with one sign-in across suppliers | Implemented, tested |
 | Combined cross-supplier order history with per-supplier cards and counts | Implemented, tested |
 | Public supplier directory removed; no "browse suppliers" entry points | Implemented |
 

@@ -189,6 +189,9 @@ func (a *API) auth(next func(http.ResponseWriter, *http.Request, identity.Princi
 			a.fail(w, r, err)
 			return
 		}
+		if !a.gateFeature(w, r, principal) {
+			return
+		}
 		next(w, r, principal)
 	}
 }

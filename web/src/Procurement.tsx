@@ -8,10 +8,10 @@ import { LandedCosts } from "./LandedCosts";
 import { RFQs } from "./RFQs";
 import { SubcontractBills } from "./SubcontractBills";
 
-type Props = { me: Me };
+type Props = { me: Me; focusSupplierID?: string; onFocusHandled?: () => void };
 type Tab = "suppliers" | "orders" | "receipts" | "requisitions" | "bills" | "reorder" | "returns" | "approvals" | "rfqs" | "subcontract";
 
-export function Procurement({ me }: Props) {
+export function Procurement({ me, focusSupplierID, onFocusHandled }: Props) {
   const [tab, setTab] = useState<Tab>("suppliers");
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [orders, setOrders] = useState<PurchaseOrder[]>([]);
@@ -53,6 +53,16 @@ export function Procurement({ me }: Props) {
 
   useEffect(() => { void load(); }, []);
 
+  useEffect(() => {
+    if (!focusSupplierID) return;
+    setTab("suppliers");
+    let active = true;
+    void loadSupplierHistory(focusSupplierID).finally(() => {
+      if (active) onFocusHandled?.();
+    });
+    return () => { active = false; };
+  }, [focusSupplierID]);
+
   async function load() {
     setLoading(true); setError(null);
     try {
@@ -84,8 +94,12 @@ export function Procurement({ me }: Props) {
   }
 
   async function openSupplierHistory(supplier: Supplier) {
+    await loadSupplierHistory(supplier.id);
+  }
+
+  async function loadSupplierHistory(supplierID: string) {
     setError(null);
-    try { setSupplierHistory((await opsApi.supplierHistory(supplier.id)).data); }
+    try { setSupplierHistory((await opsApi.supplierHistory(supplierID)).data); }
     catch (err) { setError(err instanceof ApiError ? err.message : "Could not load supplier history."); }
   }
 

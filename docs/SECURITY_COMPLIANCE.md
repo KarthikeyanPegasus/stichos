@@ -111,8 +111,8 @@ COOKIE_DOMAIN=.example.com
 INTEGRATION_ENCRYPTION_KEY=<openssl rand -base64 32>
 DATABASE_URL=postgres://...?sslmode=require
 REDIS_URL=rediss://...
-FRONTEND_URL=https://admin.example.com
-CORS_ALLOWED_ORIGINS=https://auth.example.com,https://admin.example.com,https://superadmin.example.com,https://www.example.com,https://order.example.com
+FRONTEND_URL=https://admin-sewio.example.com
+CORS_ALLOWED_ORIGINS=https://auth-sewio.example.com,https://admin-sewio.example.com,https://superadmin-sewio.example.com,https://sewio.example.com,https://order-sewio.example.com
 PLATFORM_ADMIN_EMAILS=security@example.com
 ```
 

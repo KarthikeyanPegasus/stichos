@@ -311,10 +311,28 @@ func (a *API) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown payment", http.StatusNotFound)
 		return
 	}
-	config, _, err := a.integrationConfig(r.Context(), tenantID, "payment", provider)
-	if err != nil {
-		http.Error(w, "provider not configured", http.StatusNotFound)
-		return
+	var config map[string]any
+	switch {
+	case subscriptionCheckoutID != nil || subscriptionInvoiceID != nil:
+		platformConfig, platformEnabled, platformErr := a.platformPaymentConfig(r.Context(), provider)
+		if platformErr == nil && platformEnabled {
+			config = platformConfig
+		} else {
+			// Legacy pending checkouts may still use a tenant-configured provider.
+			tenantConfig, _, tenantErr := a.integrationConfig(r.Context(), tenantID, "payment", provider)
+			if tenantErr != nil {
+				http.Error(w, "provider not configured", http.StatusNotFound)
+				return
+			}
+			config = tenantConfig
+		}
+	default:
+		tenantConfig, _, tenantErr := a.integrationConfig(r.Context(), tenantID, "payment", provider)
+		if tenantErr != nil {
+			http.Error(w, "provider not configured", http.StatusNotFound)
+			return
+		}
+		config = tenantConfig
 	}
 	var eventType, status string
 	if provider == "paypal" {

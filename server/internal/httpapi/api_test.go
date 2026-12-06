@@ -55,6 +55,11 @@ func newTestEnvWithLimiter(t *testing.T, oauth *auth.GoogleOAuth, verifier auth.
 		TRUNCATE TABLE tenants, users, audit_logs, outbox_events, oauth_states CASCADE`); err != nil {
 		t.Fatalf("truncate test database: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE platform_payment_providers SET enabled=FALSE, config='{}'::jsonb;
+		UPDATE platform_signup_defaults SET default_plan_code='enterprise', trial_days=14;`); err != nil {
+		t.Fatalf("reset platform defaults: %v", err)
+	}
 
 	cfg := config.Config{
 		Environment:     "test",

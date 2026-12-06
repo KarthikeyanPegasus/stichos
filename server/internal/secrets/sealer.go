@@ -41,6 +41,9 @@ func ParseKey(raw string) ([]byte, error) {
 // New returns a sealer for a non-empty key. An empty key returns (nil, nil) so
 // development environments can run without encryption; production requires it.
 func New(raw string) (*Sealer, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
 	key, err := ParseKey(raw)
 	if err != nil {
 		return nil, err

@@ -27,16 +27,18 @@ services:
 
   api:
     build: ./server
+    # Load provider credentials (Google SSO, Mailjet/SMTP, WhatsApp) from the
+    # same file the local Go server uses. Values in `environment` below win over
+    # env_file, so the container keeps pointing at the Compose database/Redis.
+    env_file:
+      - path: ./server/.env
+        required: false
     environment:
       APP_ENV: development
       PORT: "8080"
       DATABASE_URL: postgres://stitchos:stitchos@db:5432/stitchos?sslmode=disable
-      FRONTEND_URL: http://localhost:5173
       COOKIE_SECURE: "false"
       REDIS_URL: redis://redis:6379/0
-      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
-      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      GOOGLE_REDIRECT_URL: ${GOOGLE_REDIRECT_URL:-http://localhost:8080/api/v1/auth/google/callback}
     ports:
       - "8080:8080"
     depends_on:

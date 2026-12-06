@@ -26,6 +26,7 @@ type authResponse struct {
 	Membership        *identity.MembershipView  `json:"membership,omitempty"`
 	Memberships       []identity.MembershipView `json:"memberships"`
 	Permissions       []string                  `json:"permissions"`
+	Features          map[string]bool           `json:"features,omitempty"`
 	VerificationToken string                    `json:"verification_token,omitempty"`
 }
 
@@ -38,6 +39,7 @@ func newAuthResponse(token string, p identity.Principal) authResponse {
 		Membership:   p.Membership,
 		Memberships:  p.Memberships,
 		Permissions:  p.Permissions,
+		Features:     p.Features,
 	}
 }
 
@@ -253,6 +255,7 @@ func (a *API) handleMe(w http.ResponseWriter, r *http.Request, p identity.Princi
 		"membership":     p.Membership,
 		"memberships":    p.Memberships,
 		"permissions":    p.Permissions,
+		"features":       p.Features,
 		"platform_admin": p.PlatformAdmin,
 		"expires_at":     p.ExpiresAt,
 	}
@@ -288,6 +291,7 @@ func (a *API) handleSelectTenant(w http.ResponseWriter, r *http.Request, p ident
 		"active_tenant": updated.ActiveTenant,
 		"membership":    updated.Membership,
 		"permissions":   updated.Permissions,
+		"features":      updated.Features,
 	}, nil)
 }
 

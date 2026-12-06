@@ -84,11 +84,16 @@ func (c *Charger) Attempt(ctx context.Context, tenantID, invoiceID string) (Outc
 	var provider string
 	var rawConfig []byte
 	err = c.pool.QueryRow(ctx, `
-		SELECT provider, config FROM tenant_integrations
-		WHERE tenant_id=$1 AND category='payment' AND enabled
-		ORDER BY provider LIMIT 1`, tenantID).Scan(&provider, &rawConfig)
+		SELECT provider, config FROM platform_payment_providers
+		WHERE enabled ORDER BY provider LIMIT 1`).Scan(&provider, &rawConfig)
 	if errors.Is(err, pgx.ErrNoRows) {
-		reason := "No payment provider is connected. Connect one in Settings → Integrations to enable automatic charging."
+		err = c.pool.QueryRow(ctx, `
+			SELECT provider, config FROM tenant_integrations
+			WHERE tenant_id=$1 AND category='payment' AND enabled
+			ORDER BY provider LIMIT 1`, tenantID).Scan(&provider, &rawConfig)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		reason := "No platform payment provider is configured. Configure Razorpay from the platform console to enable automatic charging."
 		if err := c.recordFailure(ctx, tenantID, subscriptionID, invoiceID, retryCount+1, "", total, currency, reason, map[string]any{}); err != nil {
 			return outcome, err
 		}

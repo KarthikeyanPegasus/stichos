@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { api, ApiError, Customer, CustomerAddress, CustomerCommunication, CustomerContact, CustomerPrice, Me, Product, opsApi } from "./api";
 import { formatDate, humanize, todayISO } from "./format";
 
-type Props = { me: Me };
+type Props = { me: Me; focusCustomerID?: string; onFocusHandled?: () => void };
 
 const emptyForm = {
   name: "",
@@ -18,7 +18,7 @@ const emptyForm = {
 
 type DrawerPanel = "actions" | "settings" | "prices" | "profile";
 
-export function Customers({ me }: Props) {
+export function Customers({ me, focusCustomerID, onFocusHandled }: Props) {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -53,6 +53,22 @@ export function Customers({ me }: Props) {
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (!focusCustomerID) return;
+    let active = true;
+    api.customer(focusCustomerID)
+      .then((result) => {
+        if (active) openCustomer(result.data);
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof ApiError ? err.message : "Could not open the customer.");
+      })
+      .finally(() => {
+        if (active) onFocusHandled?.();
+      });
+    return () => { active = false; };
+  }, [focusCustomerID]);
 
   useEffect(() => {
     if (!selected) return;

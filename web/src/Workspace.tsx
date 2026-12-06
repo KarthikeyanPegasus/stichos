@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Me, Notification, notificationsApi, platformApi, setImpersonationToken } from "./api";
+import { Me, Notification, SearchHit, Subscription, adminApi, notificationsApi, platformApi, setImpersonationToken } from "./api";
 import { sewioMark } from "./assets";
 import { Overview } from "./Overview";
 import { Orders } from "./Orders";
@@ -14,21 +14,19 @@ import { Quality } from "./Quality";
 import { Notifications } from "./Notifications";
 import { Reports } from "./Reports";
 import { Documents } from "./Documents";
-import { Platform } from "./Platform";
 import { Customers } from "./Customers";
 import { Inventory } from "./Inventory";
 import { Procurement } from "./Procurement";
 import { Billing } from "./Billing";
-import { Settings } from "./Settings";
-import { GlobalSearch } from "./GlobalSearch";
-import { Support } from "./Support";
+import { Settings, type SettingsSection } from "./Settings";
+import { GlobalSearch, type SearchCommand } from "./GlobalSearch";
 import { HelpPanel } from "./HelpPanel";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { isTypingTarget, shortcutForPage } from "./shortcuts";
 import { useI18n } from "./i18n";
 import { observeMobileTables } from "./mobileTables";
 
-type Page = "overview" | "orders" | "quotations" | "calendar" | "production" | "planning" | "customers" | "inventory" | "procurement" | "workforce" | "machines" | "quality" | "billing" | "notifications" | "reports" | "documents" | "support" | "settings" | "platform";
+type Page = "overview" | "orders" | "quotations" | "calendar" | "production" | "planning" | "customers" | "inventory" | "procurement" | "workforce" | "machines" | "quality" | "billing" | "notifications" | "reports" | "documents" | "settings" | "platform";
 
 type Props = {
   me: Me;
@@ -53,8 +51,6 @@ const nav: NavItem[] = [
   { key: "billing", label: "Billing" },
   { key: "reports", label: "Reports" },
   { key: "documents", label: "Documents" },
-  { key: "support", label: "Support" },
-  { key: "platform", label: "Platform" },
   { key: "settings", label: "Settings" },
 ];
 
@@ -63,8 +59,29 @@ const navGroups: { label: string; keys: Page[] }[] = [
   { label: "Operations", keys: ["production", "planning", "workforce", "machines", "quality"] },
   { label: "Business", keys: ["customers", "inventory", "procurement", "billing"] },
   { label: "Insights", keys: ["reports", "documents"] },
-  { label: "System", keys: ["support", "platform", "settings"] },
+  { label: "System", keys: ["settings"] },
 ];
+
+const searchCommandDetails: Record<Page, { sublabel: string; keywords: string; icon: string }> = {
+  overview: { sublabel: "Dashboard, KPIs and alerts", keywords: "dashboard home stats", icon: "▦" },
+  orders: { sublabel: "Sales orders, delivery dates and dispatch", keywords: "sales order delivery dispatch", icon: "▤" },
+  quotations: { sublabel: "Quotations and order conversion", keywords: "quote estimate", icon: "▧" },
+  calendar: { sublabel: "Received, promised and delivery dates", keywords: "schedule dates", icon: "▥" },
+  production: { sublabel: "Work orders, routes, stage hand-offs and WIP", keywords: "manufacturing floor work order wip", icon: "⚙" },
+  planning: { sublabel: "Capacity, scheduling and material planning", keywords: "capacity schedule mrp", icon: "▦" },
+  workforce: { sublabel: "Workers, attendance, shifts and payroll", keywords: "staff labour payroll attendance", icon: "◍" },
+  machines: { sublabel: "Machine registry, downtime and maintenance", keywords: "maintenance breakdown telemetry", icon: "◫" },
+  quality: { sublabel: "Inspections, defects, rework and returns", keywords: "qc defect rework returns", icon: "✓" },
+  customers: { sublabel: "Buyer records, contacts and statements", keywords: "buyer crm contacts", icon: "◉" },
+  inventory: { sublabel: "Products, materials, stock and movements", keywords: "stock materials products warehouse", icon: "▣" },
+  procurement: { sublabel: "Suppliers, purchase orders and bills", keywords: "purchase supplier po bills", icon: "⇄" },
+  billing: { sublabel: "Invoices, receipts, expenses and ageing", keywords: "invoice gst payment receipt", icon: "₹" },
+  notifications: { sublabel: "Inbox and activity", keywords: "alerts activity", icon: "◔" },
+  reports: { sublabel: "Operations, sales, tax and profitability", keywords: "analytics report", icon: "▥" },
+  documents: { sublabel: "Files, attachments and evidence", keywords: "files attachments", icon: "▧" },
+  platform: { sublabel: "Platform administration", keywords: "admin superadmin", icon: "☁" },
+  settings: { sublabel: "Workspace, users and configuration", keywords: "config preferences", icon: "⚙" },
+};
 
 function NavIcon({ name }: { name: Page }) {
   const common = {
@@ -98,10 +115,14 @@ function NavIcon({ name }: { name: Page }) {
 export function Workspace({ me, onLogout }: Props) {
   const [page, setPage] = useState<Page>("overview");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [searchFocus, setSearchFocus] = useState<SearchHit | null>(null);
+  const [settingsSectionFocus, setSettingsSectionFocus] = useState<SettingsSection | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [newOrderSignal, setNewOrderSignal] = useState(0);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("sewio.sidebar.collapsed") === "1");
+  const [trialSubscription, setTrialSubscription] = useState<Subscription | null>(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unread, setUnread] = useState(0);
@@ -114,12 +135,54 @@ export function Workspace({ me, onLogout }: Props) {
   const tenant = me.active_tenant;
   const roles = me.membership?.roles.join(", ") ?? "";
   const { t } = useI18n();
+  const clearSearchFocus = () => setSearchFocus(null);
 
   useEffect(() => observeMobileTables(), []);
 
   useEffect(() => {
+    if (!tenant || !me.permissions.includes("settings.view")) return;
+    adminApi.subscription()
+      .then((result) => setTrialSubscription(result.data))
+      .catch(() => setTrialSubscription(null));
+  }, [tenant?.id]);
+
+  useEffect(() => {
     localStorage.setItem("sewio.sidebar.collapsed", collapsed ? "1" : "0");
   }, [collapsed]);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileNavOpen(false);
+    };
+    const onResize = () => {
+      if (window.innerWidth > 900) setMobileNavOpen(false);
+    };
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", onResize);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [mobileNavOpen]);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [page]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const billing = params.get("billing");
+    if (!billing) return;
+    if (billing === "success") {
+      setPage("settings");
+      setSettingsSectionFocus("billing");
+    }
+    window.history.replaceState(null, "", window.location.pathname);
+  }, []);
 
   useEffect(() => {
     let prefixTimer: number | undefined;
@@ -254,26 +317,41 @@ export function Workspace({ me, onLogout }: Props) {
     }
   }
 
+  const featureEnabled = (key: string) => me.features?.[key] !== false;
   const visibleNav = nav.filter((item) => {
     if (item.key === "overview") return me.permissions.includes("dashboard.view");
     if (item.key === "orders") return me.permissions.includes("orders.view");
     if (item.key === "quotations") return me.permissions.includes("quotations.view");
     if (item.key === "calendar") return me.permissions.includes("calendar.view");
     if (item.key === "production") return me.permissions.includes("production.view");
-    if (item.key === "planning") return me.permissions.includes("products.view");
-    if (item.key === "workforce") return me.permissions.includes("workforce.view");
-    if (item.key === "machines") return me.permissions.includes("machines.view");
-    if (item.key === "quality") return me.permissions.includes("quality.view") || me.permissions.includes("dispatch.view");
+    if (item.key === "planning") return featureEnabled("module.planning") && me.permissions.includes("products.view");
+    if (item.key === "workforce") return featureEnabled("module.workforce") && me.permissions.includes("workforce.view");
+    if (item.key === "machines") return featureEnabled("module.machines") && me.permissions.includes("machines.view");
+    if (item.key === "quality") return featureEnabled("module.quality") && (me.permissions.includes("quality.view") || me.permissions.includes("dispatch.view"));
     if (item.key === "customers") return me.permissions.includes("customers.view");
     if (item.key === "inventory") return me.permissions.includes("inventory.view") || me.permissions.includes("materials.view");
-    if (item.key === "procurement") return me.permissions.includes("procurement.view") || me.permissions.includes("suppliers.view");
+    if (item.key === "procurement") return featureEnabled("module.procurement") && (me.permissions.includes("procurement.view") || me.permissions.includes("suppliers.view"));
     if (item.key === "billing") return me.permissions.includes("billing.view");
     if (item.key === "reports") return me.permissions.includes("reports.view");
     if (item.key === "documents") return me.permissions.includes("documents.view");
-    if (item.key === "support") return me.permissions.includes("support.view");
-    if (item.key === "platform") return me.platform_admin === true;
     return me.permissions.includes("settings.view") || me.permissions.includes("onboarding.view");
   });
+
+  const searchCommands: SearchCommand[] = visibleNav.map((item) => ({
+    page: item.key,
+    label: item.label,
+    ...searchCommandDetails[item.key],
+  }));
+  if (me.permissions.includes("support.view")) {
+    searchCommands.push({
+      page: "settings",
+      label: "Support",
+      sublabel: "Tickets, replies and SLA",
+      keywords: "support help ticket",
+      icon: "?",
+      settingsSection: "support",
+    });
+  }
 
   useEffect(() => {
     if (page === "notifications") return;
@@ -283,9 +361,38 @@ export function Workspace({ me, onLogout }: Props) {
   }, [page, visibleNav.map((item) => item.key).join(",")]);
 
   return (
-    <div className={`app-shell${collapsed ? " is-collapsed" : ""}`}>
+    <div className={`app-shell${collapsed ? " is-collapsed" : ""}${mobileNavOpen ? " mobile-nav-open" : ""}`}>
       <a className="skip-link" href="#main-content">Skip to content</a>
-      <aside className="sidebar">
+      <header className="mobile-app-bar">
+        <button
+          type="button"
+          className="mobile-menu-btn"
+          onClick={() => setMobileNavOpen(true)}
+          aria-label="Open navigation"
+          aria-expanded={mobileNavOpen}
+          aria-controls="app-sidebar"
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16" />
+          </svg>
+        </button>
+        <div className="mobile-app-title">
+          <img src={sewioMark} alt="" />
+          <strong>{t(`nav.${page}`)}</strong>
+        </div>
+        <button
+          type="button"
+          className="mobile-search-btn"
+          onClick={() => setSearchOpen(true)}
+          aria-label="Search workspace"
+        >
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+        </button>
+      </header>
+      <aside className="sidebar" id="app-sidebar" aria-label="Primary navigation">
         <div className="sidebar-head">
           <button
             type="button"
@@ -301,9 +408,19 @@ export function Workspace({ me, onLogout }: Props) {
               <span title={tenant?.display_name}>{tenant?.display_name ?? "Workspace"}</span>
             </span>
           </button>
+          <button
+            type="button"
+            className="sidebar-close"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Close navigation"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
         </div>
 
-        <button type="button" className="global-search-trigger" onClick={() => setSearchOpen(true)}>
+        <button type="button" className="global-search-trigger" onClick={() => { setSearchOpen(true); setMobileNavOpen(false); }}>
           <span aria-hidden="true">⌕</span>
           {!collapsed && <><span>{t("common.search")}</span><kbd>⌘K</kbd></>}
         </button>
@@ -319,7 +436,7 @@ export function Workspace({ me, onLogout }: Props) {
                   <button
                     key={item.key}
                     className={`nav-item${page === item.key ? " active" : ""}`}
-                    onClick={() => setPage(item.key)}
+                    onClick={() => { setPage(item.key); setMobileNavOpen(false); }}
                     aria-current={page === item.key ? "page" : undefined}
                     title={collapsed ? item.label : undefined}
                   >
@@ -350,14 +467,14 @@ export function Workspace({ me, onLogout }: Props) {
               <span className="muted small">{roles || "Signed in"}</span>
             </span>
           </button>
-          <button className="foot-signout" onClick={() => setShortcutsOpen(true)} title="Keyboard shortcuts">
+          <button className="foot-signout" onClick={() => { setShortcutsOpen(true); setMobileNavOpen(false); }} title="Keyboard shortcuts" aria-label="Keyboard shortcuts">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <rect x="3" y="6" width="18" height="12" rx="2" />
               <path d="M7 10h.01M11 10h.01M15 10h.01M18 10h.01M7 14h.01M11 14h6" />
             </svg>
             <span className="nav-label">{t("common.shortcuts")}</span>
           </button>
-          <button className="foot-signout" onClick={() => setHelpOpen(true)} title="Help and onboarding">
+          <button className="foot-signout" onClick={() => { setHelpOpen(true); setMobileNavOpen(false); }} title="Help and onboarding" aria-label="Help and onboarding">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="9" />
               <path d="M9.2 9a2.8 2.8 0 1 1 4 2.6c-.8.4-1.2 1-1.2 1.9" />
@@ -365,7 +482,7 @@ export function Workspace({ me, onLogout }: Props) {
             </svg>
             <span className="nav-label">{t("common.help")}</span>
           </button>
-          <button className="foot-signout" onClick={onLogout} title="Sign out">
+          <button className="foot-signout" onClick={onLogout} title="Sign out" aria-label="Sign out">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
               <path d="m16 17 5-5-5-5M21 12H9" />
@@ -374,6 +491,14 @@ export function Workspace({ me, onLogout }: Props) {
           </button>
         </div>
       </aside>
+      <button
+        type="button"
+        className={`mobile-nav-backdrop${mobileNavOpen ? " is-open" : ""}`}
+        onClick={() => setMobileNavOpen(false)}
+        aria-label="Close navigation"
+        aria-hidden={!mobileNavOpen}
+        tabIndex={mobileNavOpen ? 0 : -1}
+      />
 
       <div className="app-main">
         <main className="content" id="main-content" tabIndex={-1}>
@@ -392,7 +517,15 @@ export function Workspace({ me, onLogout }: Props) {
             </div>
           )}
           {page === "overview" && <Overview me={me} onNavigate={setPage} />}
-          {page === "orders" && <Orders me={me} onNavigate={setPage} newOrderSignal={newOrderSignal} />}
+          {page === "orders" && (
+            <Orders
+              me={me}
+              onNavigate={setPage}
+              newOrderSignal={newOrderSignal}
+              focusOrderID={searchFocus?.type === "order" ? searchFocus.id : undefined}
+              onFocusHandled={clearSearchFocus}
+            />
+          )}
           {page === "quotations" && <Quotations me={me} onNavigate={setPage} />}
           {page === "calendar" && <Calendar me={me} onNavigate={setPage} />}
           {page === "production" && <Production me={me} />}
@@ -400,16 +533,48 @@ export function Workspace({ me, onLogout }: Props) {
           {page === "workforce" && <Workforce me={me} />}
           {page === "machines" && <Machines me={me} />}
           {page === "quality" && <Quality me={me} />}
-          {page === "customers" && <Customers me={me} />}
-          {page === "inventory" && <Inventory me={me} />}
-          {page === "procurement" && <Procurement me={me} />}
-          {page === "billing" && <Billing me={me} onNavigate={setPage} />}
+          {page === "customers" && (
+            <Customers
+              me={me}
+              focusCustomerID={searchFocus?.type === "customer" ? searchFocus.id : undefined}
+              onFocusHandled={clearSearchFocus}
+            />
+          )}
+          {page === "inventory" && (
+            <Inventory
+              me={me}
+              focusItem={searchFocus?.type === "product" || searchFocus?.type === "material"
+                ? { type: searchFocus.type, id: searchFocus.id }
+                : undefined}
+              onFocusHandled={clearSearchFocus}
+            />
+          )}
+          {page === "procurement" && (
+            <Procurement
+              me={me}
+              focusSupplierID={searchFocus?.type === "supplier" ? searchFocus.id : undefined}
+              onFocusHandled={clearSearchFocus}
+            />
+          )}
+          {page === "billing" && (
+            <Billing
+              me={me}
+              onNavigate={setPage}
+              focusInvoiceID={searchFocus?.type === "invoice" ? searchFocus.id : undefined}
+              onFocusHandled={clearSearchFocus}
+            />
+          )}
           {page === "notifications" && <Notifications me={me} />}
           {page === "reports" && <Reports me={me} />}
           {page === "documents" && <Documents me={me} />}
-          {page === "support" && <Support me={me} />}
-          {page === "platform" && <Platform me={me} />}
-          {page === "settings" && <Settings me={me} onNavigate={setPage} />}
+          {page === "settings" && (
+            <Settings
+              me={me}
+              onNavigate={setPage}
+              initialSection={settingsSectionFocus ?? undefined}
+              onSectionHandled={() => setSettingsSectionFocus(null)}
+            />
+          )}
         </main>
       </div>
 
@@ -454,10 +619,33 @@ export function Workspace({ me, onLogout }: Props) {
           </div>
         </div>
       ), document.body)}
+      {trialSubscription?.status === "trial" && trialSubscription.trial_end && (() => {
+        const daysLeft = Math.ceil((new Date(trialSubscription.trial_end).getTime() - Date.now()) / 86_400_000);
+        const expired = daysLeft < 0;
+        const urgent = daysLeft <= 3;
+        return (
+          <button
+            type="button"
+            className={`trial-marker${urgent ? " is-urgent" : ""}${expired ? " is-expired" : ""}`}
+            onClick={() => { setSettingsSectionFocus("billing"); setPage("settings"); setMobileNavOpen(false); }}
+            title="View plan and billing"
+            aria-label={expired ? "Trial expired. View plans." : `Trial, ${daysLeft} day${daysLeft === 1 ? "" : "s"} left. View plans.`}
+          >
+            <span className="trial-marker-dot" aria-hidden="true" />
+            <span>{expired ? "Trial expired" : `Trial · ${daysLeft} day${daysLeft === 1 ? "" : "s"} left`}</span>
+          </button>
+        );
+      })()}
       <GlobalSearch
         open={searchOpen}
         onClose={() => setSearchOpen(false)}
-        onNavigate={(target) => { setPage(target); setSearchOpen(false); }}
+        commands={searchCommands}
+        onNavigate={(target, hit, command) => {
+          setSettingsSectionFocus((command?.settingsSection as SettingsSection | undefined) ?? null);
+          setSearchFocus(hit ?? null);
+          setPage(target);
+          setSearchOpen(false);
+        }}
       />
     </div>
   );

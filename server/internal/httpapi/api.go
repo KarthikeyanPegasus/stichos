@@ -72,10 +72,11 @@ func New(cfg config.Config, limiter ratelimit.Limiter, pool *pgxpool.Pool, id *i
 	mux.HandleFunc("POST /api/v1/auth/select-tenant", a.auth(a.handleSelectTenant))
 	mux.HandleFunc("GET /api/v1/auth/config", a.handleAuthConfig)
 	mux.HandleFunc("GET /api/v1/public/tenants/{slug}", a.handlePublicTenant)
+	mux.HandleFunc("GET /api/v1/public/plans", a.handlePublicPlans)
 	mux.HandleFunc("GET /api/v1/public/status", a.handlePublicStatus)
 	mux.HandleFunc("GET /api/v1/public/coupons/{code}", a.handlePublicCoupon)
 
-	// Central buyer portal served on order.<domain>/
+	// Central buyer portal served on order-sewio.<domain>/
 	mux.HandleFunc("POST /api/v1/public/portal/login", a.rateLimited(a.handlePortalLogin))
 	mux.HandleFunc("POST /api/v1/public/portal/logout", a.handlePortalLogout)
 	mux.HandleFunc("GET /api/v1/public/portal", a.handlePortalSummary)
@@ -97,7 +98,7 @@ func New(cfg config.Config, limiter ratelimit.Limiter, pool *pgxpool.Pool, id *i
 	mux.HandleFunc("POST /api/v1/public/portal/orders/{orderID}/reorder", a.handlePortalReorder)
 	mux.HandleFunc("POST /api/v1/public/portal/orders/{orderID}/messages", a.handlePortalOrderMessages)
 
-	// Public storefronts served on order.<domain>/<slug>
+	// Public storefronts served on order-sewio.<domain>/<slug>
 	mux.HandleFunc("GET /api/v1/public/storefront/{slug}", a.handlePublicStorefront)
 	mux.HandleFunc("GET /api/v1/public/storefront/{slug}/logo", a.handlePublicStorefrontLogo)
 	mux.HandleFunc("GET /api/v1/public/storefront/{slug}/media/{id}", a.handlePublicStorefrontMedia)
@@ -703,6 +704,8 @@ func New(cfg config.Config, limiter ratelimit.Limiter, pool *pgxpool.Pool, id *i
 	mux.HandleFunc("POST /api/v1/mcp", a.handleMCP)
 	mux.HandleFunc("POST /api/v1/settings/subscription/change", a.auth(a.handleChangeSubscription))
 	mux.HandleFunc("POST /api/v1/settings/subscription/checkout", a.auth(a.handleSubscriptionCheckout))
+	mux.HandleFunc("POST /api/v1/settings/subscription/razorpay/order", a.auth(a.handleCreateRazorpaySubscriptionOrder))
+	mux.HandleFunc("POST /api/v1/settings/subscription/razorpay/verify", a.auth(a.handleVerifyRazorpaySubscriptionPayment))
 	mux.HandleFunc("GET /api/v1/settings/domains", a.auth(a.handleListTenantDomains))
 	mux.HandleFunc("POST /api/v1/settings/domains", a.auth(a.handleCreateTenantDomain))
 	mux.HandleFunc("POST /api/v1/settings/domains/{id}/verify", a.auth(a.handleVerifyTenantDomain))
@@ -756,6 +759,11 @@ func New(cfg config.Config, limiter ratelimit.Limiter, pool *pgxpool.Pool, id *i
 	mux.HandleFunc("POST /api/v1/platform/coupons", a.auth(a.handlePlatformCreateCoupon))
 	mux.HandleFunc("PATCH /api/v1/platform/coupons/{id}", a.auth(a.handlePlatformUpdateCoupon))
 	mux.HandleFunc("DELETE /api/v1/platform/coupons/{id}", a.auth(a.handlePlatformDeleteCoupon))
+	mux.HandleFunc("GET /api/v1/platform/signup-defaults", a.auth(a.handlePlatformGetSignupDefaults))
+	mux.HandleFunc("PUT /api/v1/platform/signup-defaults", a.auth(a.handlePlatformUpdateSignupDefaults))
+	mux.HandleFunc("GET /api/v1/platform/payments/{provider}", a.auth(a.handlePlatformGetPaymentProvider))
+	mux.HandleFunc("PUT /api/v1/platform/payments/{provider}", a.auth(a.handlePlatformSavePaymentProvider))
+	mux.HandleFunc("POST /api/v1/platform/payments/{provider}/test", a.auth(a.handlePlatformTestPaymentProvider))
 	mux.HandleFunc("GET /api/v1/platform/plans", a.auth(a.handlePlatformListPlans))
 	mux.HandleFunc("POST /api/v1/platform/plans", a.auth(a.handlePlatformCreatePlan))
 	mux.HandleFunc("PATCH /api/v1/platform/plans/{code}", a.auth(a.handlePlatformUpdatePlan))

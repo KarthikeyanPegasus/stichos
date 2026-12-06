@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,6 +36,11 @@ type CheckoutResult struct {
 }
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
+
+var (
+	ErrRazorpayUnauthorized = errors.New("razorpay authentication failed")
+	ErrRazorpayAmount       = errors.New("razorpay order amount must be at least 100 paise")
+)
 
 func configString(config map[string]any, key string) string {
 	value, _ := config[key].(string)
@@ -84,6 +90,213 @@ func CreateCheckout(ctx context.Context, provider string, config map[string]any,
 		return paypalCheckout(ctx, config, req)
 	default:
 		return CheckoutResult{}, fmt.Errorf("unsupported payment provider %q", provider)
+	}
+}
+
+type RazorpayOrder struct {
+	ID       string
+	Amount   int64
+	Currency string
+	Status   string
+	Raw      map[string]any
+}
+
+// CreateRazorpayOrder creates a Standard Checkout order. The amount is rounded
+// to paise and must be at least 100 paise.
+func CreateRazorpayOrder(ctx context.Context, config map[string]any, amount decimal.Decimal, currency, receipt string, notes map[string]string) (RazorpayOrder, error) {
+	amountPaise := amount.Mul(decimal.NewFromInt(100)).Round(0).IntPart()
+	if amountPaise < 100 {
+		return RazorpayOrder{}, ErrRazorpayAmount
+	}
+	payload := map[string]any{
+		"amount":   amountPaise,
+		"currency": strings.ToUpper(currency),
+		"receipt":  receipt,
+		"notes":    notes,
+	}
+	body, _ := json.Marshal(payload)
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.razorpay.com/v1/orders", bytes.NewReader(body))
+	httpReq.SetBasicAuth(configString(config, "key_id"), configString(config, "key_secret"))
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(httpReq)
+	if err != nil {
+		return RazorpayOrder{}, err
+	}
+	defer resp.Body.Close()
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return RazorpayOrder{}, ErrRazorpayUnauthorized
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return RazorpayOrder{}, fmt.Errorf("razorpay order returned %d: %s", resp.StatusCode, strings.TrimSpace(string(rawBody)))
+	}
+	var parsed struct {
+		ID       string `json:"id"`
+		Amount   int64  `json:"amount"`
+		Currency string `json:"currency"`
+		Status   string `json:"status"`
+	}
+	if err := json.Unmarshal(rawBody, &parsed); err != nil {
+		return RazorpayOrder{}, err
+	}
+	return RazorpayOrder{ID: parsed.ID, Amount: parsed.Amount, Currency: parsed.Currency, Status: parsed.Status, Raw: decodeMap(rawBody)}, nil
+}
+
+// VerifyRazorpaySignature checks the Standard Checkout response signature.
+func VerifyRazorpaySignature(secret, orderID, paymentID, signature string) bool {
+	if secret == "" || orderID == "" || paymentID == "" || signature == "" {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(orderID + "|" + paymentID))
+	want := hex.EncodeToString(mac.Sum(nil))
+	return hmac.Equal([]byte(want), []byte(signature))
+}
+
+type RazorpaySubscription struct {
+	ID       string
+	Status   string
+	ShortURL string
+	Raw      map[string]any
+}
+
+// CreateRazorpayPlan creates (or re-creates) a recurring plan in Razorpay. The
+// interval is mapped to a Razorpay period and a fixed interval count.
+func CreateRazorpayPlan(ctx context.Context, config map[string]any, name, description string, amount decimal.Decimal, currency, interval string) (string, error) {
+	amountPaise := amount.Mul(decimal.NewFromInt(100)).Round(0).IntPart()
+	if amountPaise < 100 {
+		return "", ErrRazorpayAmount
+	}
+	period, count := razorpayPlanPeriod(interval)
+	payload := map[string]any{
+		"period":   period,
+		"interval": count,
+		"item": map[string]any{
+			"name":        name,
+			"description": description,
+			"amount":      amountPaise,
+			"currency":    strings.ToUpper(currency),
+		},
+	}
+	body, _ := json.Marshal(payload)
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.razorpay.com/v1/plans", bytes.NewReader(body))
+	httpReq.SetBasicAuth(configString(config, "key_id"), configString(config, "key_secret"))
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "", ErrRazorpayUnauthorized
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("razorpay plan returned %d: %s", resp.StatusCode, strings.TrimSpace(string(rawBody)))
+	}
+	var parsed struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rawBody, &parsed); err != nil {
+		return "", err
+	}
+	if parsed.ID == "" {
+		return "", fmt.Errorf("razorpay plan did not return an id")
+	}
+	return parsed.ID, nil
+}
+
+// CreateRazorpaySubscription creates a recurring subscription (autopay mandate)
+// that charges after `startAt` (unix seconds, 0 = immediately).
+func CreateRazorpaySubscription(ctx context.Context, config map[string]any, planID string, totalCount int, startAt int64, notes map[string]string) (RazorpaySubscription, error) {
+	if strings.TrimSpace(planID) == "" {
+		return RazorpaySubscription{}, ErrRazorpayAmount
+	}
+	if totalCount < 1 {
+		totalCount = 12
+	}
+	payload := map[string]any{
+		"plan_id":         planID,
+		"total_count":     totalCount,
+		"quantity":        1,
+		"customer_notify": 1,
+		"notes":           notes,
+	}
+	if startAt > 0 {
+		payload["start_at"] = startAt
+	}
+	body, _ := json.Marshal(payload)
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.razorpay.com/v1/subscriptions", bytes.NewReader(body))
+	httpReq.SetBasicAuth(configString(config, "key_id"), configString(config, "key_secret"))
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(httpReq)
+	if err != nil {
+		return RazorpaySubscription{}, err
+	}
+	defer resp.Body.Close()
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return RazorpaySubscription{}, ErrRazorpayUnauthorized
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return RazorpaySubscription{}, fmt.Errorf("razorpay subscription returned %d: %s", resp.StatusCode, strings.TrimSpace(string(rawBody)))
+	}
+	var parsed struct {
+		ID       string `json:"id"`
+		Status   string `json:"status"`
+		ShortURL string `json:"short_url"`
+	}
+	if err := json.Unmarshal(rawBody, &parsed); err != nil {
+		return RazorpaySubscription{}, err
+	}
+	return RazorpaySubscription{ID: parsed.ID, Status: parsed.Status, ShortURL: parsed.ShortURL, Raw: decodeMap(rawBody)}, nil
+}
+
+// CancelRazorpaySubscription cancels at the end of the current cycle.
+func CancelRazorpaySubscription(ctx context.Context, config map[string]any, subscriptionID string) error {
+	if strings.TrimSpace(subscriptionID) == "" {
+		return nil
+	}
+	body := []byte(`{"cancel_at_cycle_end":1}`)
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.razorpay.com/v1/subscriptions/"+url.PathEscape(subscriptionID)+"/cancel", bytes.NewReader(body))
+	httpReq.SetBasicAuth(configString(config, "key_id"), configString(config, "key_secret"))
+	httpReq.Header.Set("Content-Type", "application/json")
+	resp, err := httpClient.Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		return fmt.Errorf("razorpay cancel returned %d: %s", resp.StatusCode, strings.TrimSpace(string(rawBody)))
+	}
+	return nil
+}
+
+// VerifyRazorpaySubscriptionSignature checks the subscription checkout response
+// signature (payment_id|subscription_id).
+func VerifyRazorpaySubscriptionSignature(secret, subscriptionID, paymentID, signature string) bool {
+	if secret == "" || subscriptionID == "" || paymentID == "" || signature == "" {
+		return false
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(paymentID + "|" + subscriptionID))
+	want := hex.EncodeToString(mac.Sum(nil))
+	return hmac.Equal([]byte(want), []byte(signature))
+}
+
+func razorpayPlanPeriod(interval string) (string, int) {
+	switch strings.ToLower(strings.TrimSpace(interval)) {
+	case "yearly", "annual", "annually":
+		return "yearly", 1
+	case "quarterly":
+		return "monthly", 3
+	case "weekly":
+		return "weekly", 1
+	case "daily":
+		return "daily", 1
+	default:
+		return "monthly", 1
 	}
 }
 

@@ -11,6 +11,13 @@ func TestPlanEntitlementEnforcement(t *testing.T) {
 	env := newTestEnv(t, nil, nil)
 	reg := env.register(t, "entitlements@sewio.test", "SuperSecret123", "Entitlement Owner", "Entitlement Works")
 	token := reg.Data.SessionToken
+	// New test workspaces default to the enterprise plan; this test exercises
+	// the Starter limits, so downgrade before making requests.
+	if _, err := env.pool.Exec(t.Context(), `
+		UPDATE subscriptions s SET plan_id = p.id
+		FROM plans p WHERE p.code = 'starter' AND s.tenant_id = $1`, reg.Data.ActiveTenant.ID); err != nil {
+		t.Fatalf("set starter plan: %v", err)
+	}
 
 	resp, body := env.do(t, http.MethodPost, "/api/v1/locations", token, map[string]any{"name": "First location"})
 	if resp.StatusCode != http.StatusCreated {

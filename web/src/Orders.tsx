@@ -11,6 +11,8 @@ type Props = {
   me: Me;
   onNavigate: (page: "overview" | "orders" | "calendar" | "customers" | "billing" | "settings") => void;
   newOrderSignal?: number;
+  focusOrderID?: string;
+  onFocusHandled?: () => void;
 };
 
 const ORDER_COLUMN_DEFS = [
@@ -34,7 +36,7 @@ type LineDraft = {
 
 const newLine = (): LineDraft => ({ description: "", quantity: "1", unit: "pcs", unit_rate: "", tax_rate: "0", discount_percent: "0" });
 
-export function Orders({ me, onNavigate, newOrderSignal = 0 }: Props) {
+export function Orders({ me, onNavigate, newOrderSignal = 0, focusOrderID, onFocusHandled }: Props) {
   const [orders, setOrders] = useState<SalesOrder[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
@@ -111,6 +113,15 @@ export function Orders({ me, onNavigate, newOrderSignal = 0 }: Props) {
   useEffect(() => {
     void load();
   }, []);
+
+  useEffect(() => {
+    if (!focusOrderID) return;
+    let active = true;
+    void openOrder(focusOrderID).finally(() => {
+      if (active) onFocusHandled?.();
+    });
+    return () => { active = false; };
+  }, [focusOrderID]);
 
   async function load() {
     setLoading(true);

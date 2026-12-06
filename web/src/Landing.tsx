@@ -1,5 +1,85 @@
+import { useEffect, useState } from "react";
+import { api, PublicPlan } from "./api";
 import { sewioLogo } from "./assets";
 import { siteURL } from "./host";
+
+type LandingPlan = {
+  code: string;
+  name: string;
+  description: string;
+  price: string;
+  currency: string;
+  billingInterval: string;
+  users: number | null;
+  locations: number | null;
+  features: string[];
+};
+
+const planFeatures: Record<string, string[]> = {
+  starter: [
+    "Orders, customers and quotations",
+    "Invoices and receipts",
+    "Production and inventory basics",
+    "Setup wizard and data import",
+  ],
+  growth: [
+    "Everything in Starter",
+    "Procurement, BOM and MRP",
+    "Workforce, payroll and machines",
+    "Quality, rework and returns",
+    "Storefront and integrations",
+  ],
+  enterprise: [
+    "Everything in Growth",
+    "Higher user and location limits",
+    "Custom roles and plan entitlements",
+    "Integration credentials per tenant",
+    "Platform administration and metrics",
+  ],
+};
+
+const fallbackPlans: LandingPlan[] = [
+  {
+    code: "starter", name: "Starter", description: "For a unit that wants to run one real order before deciding.",
+    price: "1499", currency: "INR", billingInterval: "monthly", users: 5, locations: 1, features: planFeatures.starter,
+  },
+  {
+    code: "growth", name: "Growth", description: "For a team that wants the floor, the office and buyers on one system.",
+    price: "3999", currency: "INR", billingInterval: "monthly", users: 20, locations: 5, features: planFeatures.growth,
+  },
+  {
+    code: "enterprise", name: "Enterprise", description: "For multi-unit groups that need more users, locations and control.",
+    price: "9999", currency: "INR", billingInterval: "monthly", users: null, locations: null, features: planFeatures.enterprise,
+  },
+];
+
+function planFromAPI(plan: PublicPlan): LandingPlan {
+  const entitlement = (key: string) => plan.entitlements.find((item) => item.feature_key === key)?.limit_value ?? null;
+  const users = entitlement("users");
+  const locations = entitlement("locations");
+  return {
+    code: plan.code,
+    name: plan.name,
+    description: plan.description,
+    price: plan.price,
+    currency: plan.currency,
+    billingInterval: plan.billing_interval,
+    users,
+    locations,
+    features: planFeatures[plan.code] ?? [
+      plan.description || "Full workspace access",
+      users == null ? "Unlimited users" : `Up to ${users} users`,
+      locations == null ? "Unlimited locations" : `Up to ${locations} locations`,
+      "Core modules, reports and integrations",
+    ],
+  };
+}
+
+function planPrice(plan: LandingPlan) {
+  const amount = Number(plan.price);
+  if (!Number.isFinite(amount) || amount <= 0) return "Free";
+  return `${plan.currency} ${amount.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+}
 
 const navLinks = [
   { href: "#modules", label: "Modules" },
@@ -152,6 +232,31 @@ const comparison = [
 ];
 
 export function Landing() {
+  const [plans, setPlans] = useState<LandingPlan[]>([]);
+  const [pricingMeta, setPricingMeta] = useState({ trial_days: 14, default_plan_code: "starter" });
+
+  useEffect(() => {
+    let cancelled = false;
+    api.publicPlans()
+      .then((result) => {
+        if (cancelled) return;
+        if (result.data.length > 0) setPlans(result.data.map(planFromAPI));
+        const meta = result.meta as { trial_days?: number; default_plan_code?: string } | undefined;
+        if (meta) {
+          setPricingMeta({
+            trial_days: meta.trial_days ?? 14,
+            default_plan_code: meta.default_plan_code ?? "starter",
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
+
+  const pricingPlans = plans.length > 0 ? plans : fallbackPlans;
+  const trialDays = pricingMeta.trial_days;
+  const defaultPlanName = pricingPlans.find((plan) => plan.code === pricingMeta.default_plan_code)?.name ?? "Starter";
+
   const auth = siteURL("auth");
   const admin = siteURL("admin");
   const superadmin = siteURL("superadmin");
@@ -192,7 +297,7 @@ export function Landing() {
           <div className="landing-window" aria-hidden="true">
             <div className="landing-window-bar">
               <span /><span /><span />
-              <small>admin.sewio.app</small>
+              <small>admin-sewio.sewio.app</small>
             </div>
             <div className="landing-window-body">
               <div className="landing-window-side">
@@ -748,48 +853,35 @@ export function Landing() {
             </p>
           </div>
           <div className="landing-plan-grid">
-            <article className="landing-plan">
-              <span className="landing-eyebrow">Trial</span>
-              <h3>See the loop</h3>
-              <p>For a unit that wants to run one real order before deciding.</p>
-              <ul>
-                <li>Orders, customers and quotations</li>
-                <li>Invoices and receipts</li>
-                <li>Production and inventory basics</li>
-                <li>Setup wizard and data import</li>
-              </ul>
-              <a className="btn btn-ghost" href={auth}>Create a workspace</a>
-            </article>
-            <article className="landing-plan is-featured">
-              <span className="landing-eyebrow">Growth</span>
-              <h3>Run the unit</h3>
-              <p>For a team that wants the floor, the office and buyers on one system.</p>
-              <ul>
-                <li>Everything in Trial</li>
-                <li>Procurement, BOM and MRP</li>
-                <li>Workforce, payroll and machines</li>
-                <li>Quality, rework and returns</li>
-                <li>Storefront and integrations</li>
-              </ul>
-              <a className="btn btn-primary" href={auth}>Start with your team</a>
-            </article>
-            <article className="landing-plan">
-              <span className="landing-eyebrow">Enterprise</span>
-              <h3>Across locations</h3>
-              <p>For multi-unit groups that need more users, locations and control.</p>
-              <ul>
-                <li>Everything in Growth</li>
-                <li>Higher user and location limits</li>
-                <li>Custom roles and plan entitlements</li>
-                <li>Integration credentials per tenant</li>
-                <li>Platform administration and metrics</li>
-              </ul>
-              <a className="btn btn-ghost" href={auth}>Talk to your provider</a>
-            </article>
+            {pricingPlans.map((plan, index) => {
+              const featured = plan.code === "growth" || (plan.code !== "enterprise" && index === 1);
+              const intervalLabel = plan.billingInterval === "yearly" ? "Yearly" : "Monthly";
+              const cta = plan.code === "enterprise" ? "Talk to your provider" : "Start your trial";
+              return (
+                <article className={`landing-plan${featured ? " is-featured" : ""}`} key={plan.code}>
+                  <span className="landing-eyebrow">
+                    {plan.code === pricingMeta.default_plan_code ? "Start here" : intervalLabel}
+                  </span>
+                  <h3>{plan.name}</h3>
+                  <div className="landing-plan-price">
+                    <strong>{planPrice(plan)}</strong>
+                    {Number(plan.price) > 0 && <span>/ {plan.billingInterval === "yearly" ? "year" : "month"}</span>}
+                  </div>
+                  <p>{plan.description}</p>
+                  <ul>
+                    <li>{plan.users == null ? "Unlimited users" : `Up to ${plan.users} user${plan.users === 1 ? "" : "s"}`}</li>
+                    <li>{plan.locations == null ? "Unlimited locations" : `Up to ${plan.locations} location${plan.locations === 1 ? "" : "s"}`}</li>
+                    {plan.features.map((feature) => <li key={feature}>{feature}</li>)}
+                  </ul>
+                  <a className={`btn ${featured ? "btn-primary" : "btn-ghost"}`} href={auth}>{cta}</a>
+                </article>
+              );
+            })}
           </div>
           <p className="landing-pricing-note">
-            Pricing and plan limits are set by your platform provider. Coupon codes and offers can
-            be applied when the paid signup flow is enabled.
+            Prices are shown in {pricingPlans[0]?.currency ?? "INR"} and exclude taxes. Every new workspace
+            starts with a {trialDays}-day trial on {defaultPlanName}. Pricing and plan limits are managed
+            by your platform provider.
           </p>
         </section>
 
@@ -843,6 +935,8 @@ export function Landing() {
             <a href="#implementation">Implementation</a>
             <a href="#security">Security</a>
             <a href="#faq">FAQ</a>
+            <a href="/privacy">Privacy Policy</a>
+            <a href="/terms">Terms &amp; Conditions</a>
           </div>
           <div className="landing-footer-column">
             <strong>Get started</strong>

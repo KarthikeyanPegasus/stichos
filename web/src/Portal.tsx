@@ -3,6 +3,7 @@ import { ApiError, BuyerChangeRequest, OrderMessage, PortalOrder, PortalOrderDet
 import { PortalCarts } from "./PortalCarts";
 import { sewioLogo, sewioMark } from "./assets";
 import { formatMoney } from "./format";
+import { siteURL } from "./host";
 
 const statusMeta: Record<string, { label: string; tone: string }> = {
   draft: { label: "Awaiting confirmation", tone: "pending" },
@@ -181,6 +182,10 @@ export function Portal() {
           ))}
         </nav>
         <div className="op-rail-foot">
+          <a href={siteURL("www")}>
+            <OpIcon name="home" />
+            <span>Sewio home</span>
+          </a>
           <a href="/">
             <OpIcon name="store" />
             <span>Storefronts</span>
@@ -197,6 +202,7 @@ export function Portal() {
             <h1>{tab === "overview" ? "Overview" : tab === "orders" ? "All orders" : tab === "carts" ? "Saved carts" : "Suppliers"}</h1>
           </div>
           <div className="op-topbar-actions">
+            <a className="op-topbar-signout" href={siteURL("www")}>Sewio home</a>
             <span className="op-live"><i /> Live</span>
             <button type="button" className="op-topbar-signout" onClick={() => void signOut()}>Sign out</button>
           </div>
@@ -662,7 +668,10 @@ function PortalAuth({ email, password, busy, error, onEmail, onPassword, onSubmi
           <img src={sewioLogo} alt="Sewio" />
           <span>Order portal</span>
         </a>
-        <span className="op-auth-nav-note">For buyers ordering from Sewio suppliers</span>
+        <div className="op-auth-nav-actions">
+          <span className="op-auth-nav-note">For buyers ordering from Sewio suppliers</span>
+          <a className="op-topbar-signout" href={siteURL("www")}>Sewio home</a>
+        </div>
       </header>
 
       <main className="op-auth-main">
@@ -731,7 +740,7 @@ function PortalAuth({ email, password, busy, error, onEmail, onPassword, onSubmi
   );
 }
 
-function OpIcon({ name }: { name: Tab | "search" | "store" }) {
+function OpIcon({ name }: { name: Tab | "search" | "store" | "home" }) {
   const common = {
     width: 17, height: 17, viewBox: "0 0 24 24", fill: "none",
     stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round" as const,
@@ -748,6 +757,8 @@ function OpIcon({ name }: { name: Tab | "search" | "store" }) {
       return <svg {...common}><path d="M3 9l9-6 9 6" /><path d="M5 9v11h14V9" /><path d="M9 20v-6h6v6" /></svg>;
     case "store":
       return <svg {...common}><path d="M4 9h16l-1-5H5L4 9Z" /><path d="M5 9v11h14V9" /><path d="M9 20v-6h6v6" /></svg>;
+    case "home":
+      return <svg {...common}><path d="m3 10.5 9-7.5 9 7.5" /><path d="M5 9.5V21h14V9.5" /></svg>;
     case "search":
       return <svg {...common}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>;
     default:
