@@ -140,11 +140,11 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Password:     req.Password,
 		DisplayName:  req.DisplayName,
 		BusinessName: req.BusinessName,
-	}, r.UserAgent(), hashIP(clientIP(r)))
+	}, r.UserAgent(), hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)))
 	if err != nil {
 		_ = audit.Record(r.Context(), a.pool, audit.Entry{
 			Action: "auth.login_failed", EntityType: "auth",
-			IPHash:   hashIP(clientIP(r)),
+			IPHash:   hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)),
 			Metadata: map[string]any{"email_hash": hashIP(strings.ToLower(req.Email)), "source": "staff"},
 		})
 		a.fail(w, r, err)
@@ -185,11 +185,11 @@ func (a *API) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	token, principal, err := a.identity.Login(r.Context(), identity.LoginInput{
 		Email: req.Email, Password: req.Password, MFA: req.MFA,
-	}, r.UserAgent(), hashIP(clientIP(r)))
+	}, r.UserAgent(), hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)))
 	if err != nil {
 		_ = audit.Record(r.Context(), a.pool, audit.Entry{
 			Action: "auth.login_failed", EntityType: "auth",
-			IPHash:   hashIP(clientIP(r)),
+			IPHash:   hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)),
 			Metadata: map[string]any{"email_hash": hashIP(strings.ToLower(req.Email)), "source": "staff"},
 		})
 		a.fail(w, r, err)
@@ -239,7 +239,7 @@ func (a *API) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	newToken, refreshed, err := a.identity.RotateSession(r.Context(), principal.SessionID, r.UserAgent(), hashIP(clientIP(r)))
+	newToken, refreshed, err := a.identity.RotateSession(r.Context(), principal.SessionID, r.UserAgent(), hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)))
 	if err != nil {
 		a.fail(w, r, err)
 		return

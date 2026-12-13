@@ -104,7 +104,7 @@ func (a *API) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	if businessName != nil {
 		name = *businessName
 	}
-	token, principal, err := a.identity.LoginWithGoogle(r.Context(), claims, name, r.UserAgent(), hashIP(clientIP(r)))
+	token, principal, err := a.identity.LoginWithGoogle(r.Context(), claims, name, r.UserAgent(), hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)))
 	if err != nil {
 		a.googleFailure(w, r, wantsJSON, "We could not complete sign-in. Please try again.", err)
 		return

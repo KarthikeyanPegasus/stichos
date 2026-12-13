@@ -1,6 +1,6 @@
 # Security, SOC 2 and PII posture
 
-**Last reviewed:** 1 December 2026
+**Last reviewed:** 14 December 2026
 
 > **SOC 2 is an audit attestation, not a feature you can switch on.** This
 > document maps the technical controls in Sewio to the AICPA Trust Services
@@ -98,9 +98,17 @@
    restricted to images the storefront references and served with a sandbox CSP.
 5. **Buyer account deletion** that revokes sessions and tombstones credentials
    while retaining statutory order history.
-6. **Uploads excluded from source control** (`server/uploads/`) to avoid PII
+6. **Trusted-proxy-aware client IP handling**: `X-Forwarded-For` is ignored
+   unless the immediate peer matches an operator-configured
+   `TRUSTED_PROXY_CIDRS` network. The chain is walked from the proxy inward so
+   client-supplied prefix values cannot spoof rate-limit or audit IPs. Leave
+   this unset when the API is directly reachable.
+7. **Patched dependencies**: Excelize and go-redis were upgraded to releases
+   fixing reachable workbook denial-of-service flaws and a Redis advisory;
+   `golang.org/x/net` was upgraded to address module advisories.
+8. **Uploads excluded from source control** (`server/uploads/`) to avoid PII
    leaking through commits.
-7. **Documented PII inventory and control mapping** (this file).
+9. **Documented PII inventory and control mapping** (this file).
 
 ## 4. Configuration required for production
 

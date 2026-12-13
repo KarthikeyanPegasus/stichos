@@ -30,7 +30,7 @@ func (a *API) handleStartImpersonation(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	token, principal, err := a.identity.StartImpersonation(
-		r.Context(), p, req.TenantID, req.Reason, req.Minutes, r.UserAgent(), hashIP(clientIP(r)))
+		r.Context(), p, req.TenantID, req.Reason, req.Minutes, r.UserAgent(), hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)))
 	if err != nil {
 		a.fail(w, r, err)
 		return

@@ -333,7 +333,7 @@ func (a *API) handleAcceptInvitation(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	token, principal, err := a.identity.AcceptInvitation(r.Context(), req.Token, req.Password,
-		req.DisplayName, r.UserAgent(), hashIP(clientIP(r)))
+		req.DisplayName, r.UserAgent(), hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)))
 	if err != nil {
 		if err == identity.ErrInvitationInvalid {
 			writeError(w, r, http.StatusUnprocessableEntity, "INVALID_INVITATION", "This invitation is invalid or has expired.")

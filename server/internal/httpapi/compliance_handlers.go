@@ -147,7 +147,7 @@ func (a *API) handleAcceptDPA(w http.ResponseWriter, r *http.Request, p identity
 			    accepted_at=now()
 			RETURNING accepted_at`,
 			tenantID, req.Version, p.User.ID, req.SignatoryName, req.SignatoryEmail,
-			hashIP(clientIP(r))).Scan(&acceptedAt); err != nil {
+			hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs))).Scan(&acceptedAt); err != nil {
 			return err
 		}
 		return audit.Record(r.Context(), tx, audit.Entry{

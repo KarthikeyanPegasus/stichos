@@ -75,3 +75,22 @@ func TestSMTPEnablesEmail(t *testing.T) {
 		t.Fatal("smtp configuration should enable email")
 	}
 }
+
+func TestProductionRejectsInsecureCookies(t *testing.T) {
+	clearEmailEnv(t)
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("COOKIE_SECURE", "false")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("production config must reject insecure session cookies")
+	}
+}
+
+func TestLoadRejectsInvalidTrustedProxyCIDR(t *testing.T) {
+	clearEmailEnv(t)
+	t.Setenv("TRUSTED_PROXY_CIDRS", "not-a-cidr")
+
+	if _, err := Load(); err == nil {
+		t.Fatal("invalid trusted proxy CIDR should be rejected")
+	}
+}

@@ -38,14 +38,14 @@ func Open(ctx context.Context, url string) (*pgxpool.Pool, error) {
 }
 
 // intEnv reads a positive integer environment variable with a fallback.
-func intEnv(key string, fallback int) int32 {
+func intEnv(key string, fallback int32) int32 {
 	raw := os.Getenv(key)
 	if raw == "" {
-		return int32(fallback)
+		return fallback
 	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || value < 1 {
-		return int32(fallback)
+	value, err := strconv.ParseInt(raw, 10, 32)
+	if err != nil || value < 1 || value > 10000 {
+		return fallback
 	}
 	return int32(value)
 }

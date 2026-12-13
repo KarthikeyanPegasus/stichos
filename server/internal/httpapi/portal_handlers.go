@@ -129,7 +129,7 @@ func (a *API) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 	if len(matched) == 0 {
 		_ = audit.Record(r.Context(), a.pool, audit.Entry{
 			Action: "auth.login_failed", EntityType: "auth",
-			IPHash:   hashIP(clientIP(r)),
+			IPHash:   hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)),
 			Metadata: map[string]any{"email_hash": hashIP(strings.ToLower(req.Email)), "source": "buyer_portal"},
 		})
 		writeError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Email or password is incorrect.")
@@ -161,7 +161,7 @@ func (a *API) handlePortalLogin(w http.ResponseWriter, r *http.Request) {
 			_ = audit.Record(r.Context(), a.pool, audit.Entry{
 				TenantID: &tenantID,
 				Action:   "buyer.session.started", EntityType: "customer_account", EntityID: &account,
-				IPHash: hashIP(clientIP(r)),
+				IPHash: hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)),
 			})
 		}
 	}

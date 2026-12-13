@@ -241,15 +241,47 @@ func validCSRF(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(header)) == 1
 }
 
-func clientIP(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		return strings.TrimSpace(strings.Split(fwd, ",")[0])
+func clientIP(r *http.Request, trustedProxyCIDRs []string) string {
+	peer := r.RemoteAddr
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		peer = host
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	peerIP := net.ParseIP(peer)
+	if peerIP == nil || !inTrustedProxyCIDRs(peerIP, trustedProxyCIDRs) {
+		return peer
 	}
-	return host
+
+	// A trusted proxy must append the address of its immediate client to the
+	// right of X-Forwarded-For. Walk from the trusted peer toward the client,
+	// skipping trusted proxies and stopping at the first untrusted address.
+	for _, candidate := range reverseCommaSeparated(r.Header.Get("X-Forwarded-For")) {
+		ip := net.ParseIP(strings.TrimSpace(candidate))
+		if ip == nil {
+			continue
+		}
+		if !inTrustedProxyCIDRs(ip, trustedProxyCIDRs) {
+			return ip.String()
+		}
+	}
+	return peer
+}
+
+func reverseCommaSeparated(value string) []string {
+	parts := strings.Split(value, ",")
+	for left, right := 0, len(parts)-1; left < right; left, right = left+1, right-1 {
+		parts[left], parts[right] = parts[right], parts[left]
+	}
+	return parts
+}
+
+func inTrustedProxyCIDRs(ip net.IP, cidrs []string) bool {
+	for _, cidr := range cidrs {
+		_, network, err := net.ParseCIDR(cidr)
+		if err == nil && network.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // allowLoginAttempt adds a per-email throttle on top of the per-IP limiter so
@@ -264,7 +296,7 @@ func (a *API) allowLoginAttempt(ctx context.Context, email string) bool {
 
 func (a *API) rateLimited(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !a.limiter.Allow(r.Context(), clientIP(r)) {
+		if !a.limiter.Allow(r.Context(), clientIP(r, a.cfg.TrustedProxyCIDRs)) {
 			writeError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Too many attempts. Try again shortly.")
 			return
 		}

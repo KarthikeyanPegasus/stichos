@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,9 @@ func TestPayrollCalculation(t *testing.T) {
 }
 
 func TestMalwareScanHook(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test scanner executables use Unix-only /usr/bin/true and /usr/bin/false")
+	}
 	if err := runMalwareScan(t.Context(), "/usr/bin/true", "dummy"); err != nil {
 		t.Fatalf("clean scan failed: %v", err)
 	}

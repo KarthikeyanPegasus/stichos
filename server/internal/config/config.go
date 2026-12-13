@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ type Config struct {
 	FrontendURL              string
 	StorefrontURL            string
 	AllowedOrigin            []string
+	TrustedProxyCIDRs        []string
 	SessionTTL               time.Duration
 	CookieSecure             bool
 	CookieDomain             string
@@ -109,6 +111,9 @@ func Load() (Config, error) {
 		}
 		secure = v
 	}
+	if env == "production" && !secure {
+		return Config{}, errors.New("COOKIE_SECURE cannot be disabled in production")
+	}
 
 	devLogin := false
 	if raw := os.Getenv("DEV_LOGIN"); raw != "" {
@@ -130,6 +135,13 @@ func Load() (Config, error) {
 	}
 	if env == "production" && integrationKey == "" {
 		return Config{}, errors.New("INTEGRATION_ENCRYPTION_KEY is required in production")
+	}
+
+	trustedProxyCIDRs := splitList(os.Getenv("TRUSTED_PROXY_CIDRS"))
+	for _, cidr := range trustedProxyCIDRs {
+		if _, _, err := net.ParseCIDR(cidr); err != nil {
+			return Config{}, fmt.Errorf("invalid TRUSTED_PROXY_CIDRS entry %q: %w", cidr, err)
+		}
 	}
 
 	exposeDevTokens := env != "production"
@@ -161,6 +173,7 @@ func Load() (Config, error) {
 		FrontendURL:              strings.TrimRight(frontend, "/"),
 		StorefrontURL:            strings.TrimRight(getenv("STOREFRONT_URL", "http://order-sewio.localhost:5173"), "/"),
 		AllowedOrigin:            origins,
+		TrustedProxyCIDRs:        trustedProxyCIDRs,
 		SessionTTL:               sessionTTL,
 		CookieSecure:             secure,
 		CookieDomain:             strings.TrimSpace(os.Getenv("COOKIE_DOMAIN")),

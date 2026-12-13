@@ -43,7 +43,7 @@ func (a *API) handleWorkerLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil || pinHash == "" || !auth.CheckPassword(pinHash, req.PIN) {
 		_ = audit.Record(r.Context(), a.pool, audit.Entry{
 			Action: "auth.login_failed", EntityType: "auth",
-			IPHash:   hashIP(clientIP(r)),
+			IPHash:   hashIP(clientIP(r, a.cfg.TrustedProxyCIDRs)),
 			Metadata: map[string]any{"worker_hash": hashIP(strings.ToLower(req.WorkerCode)), "source": "worker_portal"},
 		})
 		writeError(w, r, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Worker code or PIN is incorrect.")
