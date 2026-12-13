@@ -51,9 +51,18 @@ func Record(ctx context.Context, db Execer, e Entry) error {
 			 before_json, after_json, reason, correlation_id, ip_hash, metadata)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 		e.TenantID, e.ActorUserID, e.Action, e.EntityType, e.EntityID,
-		before, after, e.Reason, e.CorrelationID, e.IPHash, metaJSON,
+		jsonValue(before), jsonValue(after), e.Reason, e.CorrelationID, e.IPHash, string(metaJSON),
 	)
 	return err
+}
+
+// pgx encodes []byte as PostgreSQL bytea. JSONB parameters must be sent as
+// text so PostgreSQL can parse their JSON representation.
+func jsonValue(raw []byte) any {
+	if raw == nil {
+		return nil
+	}
+	return string(raw)
 }
 
 // RecordPool is a convenience for non-transactional audit events.

@@ -39,6 +39,10 @@ type ShiftDraft = { name: string; start_time: string; end_time: string };
 
 export function OnboardingWizard({ me, onComplete }: Props) {
   const [step, setStep] = useState(0);
+  const usesWorkforce = me.features?.["module.workforce"] !== false;
+  const visibleSteps = usesWorkforce ? steps : steps.filter((item) => item.key !== "shifts");
+  const stepIndex = Math.min(step, visibleSteps.length - 1);
+  const activeStep = visibleSteps[stepIndex];
   const [profile, setProfile] = useState<BusinessProfile>(emptyProfile);
   const [locations, setLocations] = useState<Location[]>([]);
   const [shifts, setShifts] = useState<TenantShift[]>([]);
@@ -66,7 +70,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
       const [business, locs, shiftRes, roleRes] = await Promise.all([
         api.businessProfile().catch(() => null),
         api.locations().catch(() => null),
-        configApi.shifts().catch(() => null),
+        usesWorkforce ? configApi.shifts().catch(() => null) : Promise.resolve(null),
         adminApi.roles().catch(() => null),
       ]);
       const loaded = business?.data ?? null;
@@ -158,7 +162,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
     setError(null);
     setBusy(true);
     try {
-      if (step === 0) {
+      if (activeStep.key === "business") {
         if (!profile.business_name.trim()) throw new Error("Business name is required.");
         const saved = await api.saveBusinessProfile({
           business_name: profile.business_name,
@@ -176,7 +180,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
         });
         setProfile({ ...emptyProfile, ...saved.data, address: { ...emptyProfile.address, ...(saved.data.address ?? {}) } });
       }
-      if (step === 2) {
+      if (activeStep.key === "shifts") {
         for (const draft of shiftDrafts) {
           if (!draft.name.trim()) continue;
           const exists = shifts.some((shift) => shift.name.toLowerCase() === draft.name.trim().toLowerCase());
@@ -185,7 +189,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
         }
         setShifts((await configApi.shifts()).data);
       }
-      setStep((current) => Math.min(current + 1, steps.length - 1));
+      setStep((current) => Math.min(current + 1, visibleSteps.length - 1));
     } catch (err) {
       setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : err instanceof Error ? err.message : "Could not save this step.");
     } finally {
@@ -206,7 +210,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
     }
   }
 
-  const canContinue = step !== 1 || locations.length > 0;
+  const canContinue = activeStep.key !== "locations" || locations.length > 0;
 
   if (loading) {
     return (
@@ -233,9 +237,9 @@ export function OnboardingWizard({ me, onComplete }: Props) {
           <p>A few quick steps and your workspace is ready for orders and production.</p>
         </div>
         <ol className="wizard-steps">
-          {steps.map((item, index) => (
-            <li key={item.key} className={index === step ? "active" : index < step ? "done" : ""}>
-              <span className="wizard-step-dot">{index < step ? "✓" : index + 1}</span>
+          {visibleSteps.map((item, index) => (
+            <li key={item.key} className={index === stepIndex ? "active" : index < stepIndex ? "done" : ""}>
+              <span className="wizard-step-dot">{index < stepIndex ? "✓" : index + 1}</span>
               <span>
                 <strong>{item.label}</strong>
                 <small>{item.hint}</small>
@@ -244,8 +248,8 @@ export function OnboardingWizard({ me, onComplete }: Props) {
           ))}
         </ol>
         <div className="wizard-progress">
-          <div className="progress"><span style={{ width: `${((step + 1) / steps.length) * 100}%` }} /></div>
-          <small className="muted">Step {step + 1} of {steps.length}</small>
+          <div className="progress"><span style={{ width: `${((stepIndex + 1) / visibleSteps.length) * 100}%` }} /></div>
+          <small className="muted">Step {stepIndex + 1} of {visibleSteps.length}</small>
         </div>
       </aside>
 
@@ -253,7 +257,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
         <div className="wizard-card card">
           {error && <div className="alert alert-error" role="alert">{error}</div>}
 
-          {step === 0 && (
+          {activeStep.key === "business" && (
             <>
               <div className="card-head"><div><h3>Business profile</h3><p className="muted">This appears on invoices, challans and statements.</p></div></div>
               <div className="form-grid">
@@ -273,7 +277,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
             </>
           )}
 
-          {step === 1 && (
+          {activeStep.key === "locations" && (
             <>
               <div className="card-head"><div><h3>Locations &amp; workshops</h3><p className="muted">Add at least one place where work happens.</p></div><span className="badge badge-info">{locations.length} added</span></div>
               {locations.length > 0 && (
@@ -297,7 +301,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
             </>
           )}
 
-          {step === 2 && (
+          {activeStep.key === "shifts" && (
             <>
               <div className="card-head"><div><h3>Shift timings</h3><p className="muted">Shifts are offered when recording production. You can change these later in Settings.</p></div></div>
               <label>Number of shifts<select value={shiftCount} onChange={(e) => resizeShifts(Number(e.target.value))}><option value={1}>1 shift</option><option value={2}>2 shifts</option><option value={3}>3 shifts</option><option value={4}>4 shifts</option></select></label>
@@ -314,7 +318,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
             </>
           )}
 
-          {step === 3 && (
+          {activeStep.key === "team" && (
             <>
               <div className="card-head"><div><h3>Invite your team</h3><p className="muted">Optional. Owners, supervisors and workers can be added later.</p></div><span className="badge badge-neutral">{invites.length} invited</span></div>
               {invites.length > 0 && (
@@ -332,7 +336,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
             </>
           )}
 
-          {step === 4 && (
+          {activeStep.key === "review" && (
             <>
               <div className="card-head"><div><h3>Ready to activate</h3><p className="muted">Review your setup, then open the workspace.</p></div></div>
               <dl className="wizard-review">
@@ -340,7 +344,7 @@ export function OnboardingWizard({ me, onComplete }: Props) {
                 <dt>Type</dt><dd>{humanize(profile.business_type)}</dd>
                 <dt>GSTIN</dt><dd>{profile.gstin || "Not set"}</dd>
                 <dt>Locations</dt><dd>{locations.length} ({locations.map((l) => l.name).join(", ") || "none"})</dd>
-                <dt>Shifts</dt><dd>{shiftDrafts.map((shift) => `${shift.name} ${shift.start_time}–${shift.end_time}`).join(", ") || "none"}</dd>
+                {usesWorkforce && <><dt>Shifts</dt><dd>{shiftDrafts.map((shift) => `${shift.name} ${shift.start_time}–${shift.end_time}`).join(", ") || "none"}</dd></>}
                 <dt>Team invitations</dt><dd>{invites.length > 0 ? invites.map((invite) => invite.email).join(", ") : "None"}</dd>
               </dl>
               <div className="alert alert-success">Activating opens the full workspace. Everything above can still be changed in Settings.</div>
@@ -348,10 +352,10 @@ export function OnboardingWizard({ me, onComplete }: Props) {
           )}
 
           <div className="wizard-actions">
-            <button className="btn btn-ghost" type="button" onClick={() => setStep((current) => Math.max(current - 1, 0))} disabled={step === 0 || busy}>Back</button>
+            <button className="btn btn-ghost" type="button" onClick={() => setStep((current) => Math.max(current - 1, 0))} disabled={stepIndex === 0 || busy}>Back</button>
             <div className="row-actions">
-              {step === 3 && <button className="btn btn-ghost" type="button" onClick={() => setStep(4)} disabled={busy}>Skip for now</button>}
-              {step < 4 ? (
+              {activeStep.key === "team" && <button className="btn btn-ghost" type="button" onClick={() => setStep(visibleSteps.length - 1)} disabled={busy}>Skip for now</button>}
+              {stepIndex < visibleSteps.length - 1 ? (
                 <button className="btn btn-primary" type="button" onClick={() => void next()} disabled={busy || !canContinue}>{busy ? "Saving…" : "Continue"}</button>
               ) : (
                 <button className="btn btn-primary" type="button" onClick={() => void activate()} disabled={busy}>{busy ? "Activating…" : "Activate & open workspace"}</button>

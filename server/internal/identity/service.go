@@ -1017,6 +1017,7 @@ func seedRoles(ctx context.Context, tx pgx.Tx, tenantID, ownerMembershipID strin
 		return err
 	}
 
+	roleIDs := make(map[string]string, len(roleTemplates))
 	for _, tpl := range roleTemplates {
 		var roleID string
 		if err := tx.QueryRow(ctx, `
@@ -1025,21 +1026,32 @@ func seedRoles(ctx context.Context, tx pgx.Tx, tenantID, ownerMembershipID strin
 			RETURNING id`, tenantID, tpl.Code, tpl.Name, tpl.Description).Scan(&roleID); err != nil {
 			return err
 		}
+		roleIDs[tpl.Code] = roleID
+	}
+
+	// Associate permissions in one COPY instead of issuing a network round
+	// trip for every role-permission pair. Provisioning runs against a remote
+	// database in production, where the per-row round trips made signup exceed
+	// the proxy timeout.
+	rolePermissionRows := make([][]any, 0)
+	for _, tpl := range roleTemplates {
+		roleID := roleIDs[tpl.Code]
 		for code, id := range permissions {
 			if matches(tpl.Permissions, code) {
-				if _, err := tx.Exec(ctx,
-					`INSERT INTO role_permissions (role_id, permission_id) VALUES ($1, $2)`,
-					roleID, id); err != nil {
-					return err
-				}
+				rolePermissionRows = append(rolePermissionRows, []any{roleID, id})
 			}
 		}
-		if tpl.Code == "owner" {
-			if _, err := tx.Exec(ctx,
-				`INSERT INTO membership_roles (membership_id, role_id) VALUES ($1, $2)`,
-				ownerMembershipID, roleID); err != nil {
-				return err
-			}
+	}
+	if len(rolePermissionRows) > 0 {
+		if _, err := tx.CopyFrom(ctx, []string{"role_permissions"}, []string{"role_id", "permission_id"}, pgx.CopyFromRows(rolePermissionRows)); err != nil {
+			return err
+		}
+	}
+	if ownerRoleID, ok := roleIDs["owner"]; ok {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO membership_roles (membership_id, role_id) VALUES ($1, $2)`,
+			ownerMembershipID, ownerRoleID); err != nil {
+			return err
 		}
 	}
 	return nil
