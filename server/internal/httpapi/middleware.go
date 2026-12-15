@@ -285,6 +285,14 @@ func clientIP(r *http.Request, trustedProxyCIDRs []string) string {
 		return peer
 	}
 
+	// Cloudflare overwrites CF-Connecting-IP with the real visitor address.
+	// Prefer it over the X-Forwarded-For chain, whose rightmost entry can be a
+	// rotating Cloudflare edge address and would otherwise fragment rate-limit
+	// keys across edge nodes.
+	if cfIP := net.ParseIP(strings.TrimSpace(r.Header.Get("CF-Connecting-IP"))); cfIP != nil {
+		return cfIP.String()
+	}
+
 	// A trusted proxy must append the address of its immediate client to the
 	// right of X-Forwarded-For. Walk from the trusted peer toward the client,
 	// skipping trusted proxies and stopping at the first untrusted address.

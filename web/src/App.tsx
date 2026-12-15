@@ -1,20 +1,24 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { api, ApiError, AuthResponse, Me, PublicConfig, PublicTenant } from "./api";
 import { sewioMark } from "./assets";
-import { AuthScreen } from "./AuthScreen";
-import { Workspace } from "./Workspace";
-import { OnboardingWizard } from "./OnboardingWizard";
-import { AdminLogin } from "./AdminLogin";
-import { AdminConsole } from "./AdminConsole";
-import { AcceptInvitationFlow, ResetPasswordFlow, VerifyEmailFlow } from "./AuthFlows";
 import { Landing } from "./Landing";
-import { LegalPage, type LegalKind } from "./Legal";
-import { CompanyPicker } from "./CompanyPicker";
-import { Storefront } from "./Storefront";
-import { Portal } from "./Portal";
-import { WorkerPortal } from "./WorkerPortal";
-import { StatusPage } from "./StatusPage";
+import { AdminLogin } from "./AdminLogin";
+import type { LegalKind } from "./Legal";
 import { currentSite, isLocalHost, siteKind, siteURL } from "./host";
+
+const AuthScreen = lazy(() => import("./AuthScreen").then((m) => ({ default: m.AuthScreen })));
+const Workspace = lazy(() => import("./Workspace").then((m) => ({ default: m.Workspace })));
+const OnboardingWizard = lazy(() => import("./OnboardingWizard").then((m) => ({ default: m.OnboardingWizard })));
+const AdminConsole = lazy(() => import("./AdminConsole").then((m) => ({ default: m.AdminConsole })));
+const AcceptInvitationFlow = lazy(() => import("./AuthFlows").then((m) => ({ default: m.AcceptInvitationFlow })));
+const ResetPasswordFlow = lazy(() => import("./AuthFlows").then((m) => ({ default: m.ResetPasswordFlow })));
+const VerifyEmailFlow = lazy(() => import("./AuthFlows").then((m) => ({ default: m.VerifyEmailFlow })));
+const LegalPage = lazy(() => import("./Legal").then((m) => ({ default: m.LegalPage })));
+const CompanyPicker = lazy(() => import("./CompanyPicker").then((m) => ({ default: m.CompanyPicker })));
+const Storefront = lazy(() => import("./Storefront").then((m) => ({ default: m.Storefront })));
+const Portal = lazy(() => import("./Portal").then((m) => ({ default: m.Portal })));
+const WorkerPortal = lazy(() => import("./WorkerPortal").then((m) => ({ default: m.WorkerPortal })));
+const StatusPage = lazy(() => import("./StatusPage").then((m) => ({ default: m.StatusPage })));
 
 type Route =
   | { mode: "root" }
@@ -90,6 +94,19 @@ function redirectToAuth(returnPath = "/") {
 }
 
 export default function App() {
+  return (
+    <Suspense fallback={
+      <div className="splash">
+        <img className="brand-logo lg" src={sewioMark} alt="" />
+        <p>Loading…</p>
+      </div>
+    }>
+      <AppContent />
+    </Suspense>
+  );
+}
+
+function AppContent() {
   const [route, setRoute] = useState<Route>(() => currentRoute());
   const [config, setConfig] = useState<PublicConfig | null>(null);
   const [me, setMe] = useState<Me | null>(null);

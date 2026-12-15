@@ -13,7 +13,8 @@
     "check:shortcuts": "node scripts/check-shortcuts.mjs",
     "check:i18n": "node scripts/check-i18n.mjs",
     "check:mobile": "node scripts/check-mobile.mjs",
-    "check:storefront-a11y": "node scripts/check-storefront-a11y.mjs"
+    "check:storefront-a11y": "node scripts/check-storefront-a11y.mjs",
+    "check:bundle": "node scripts/check-bundle.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",

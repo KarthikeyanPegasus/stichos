@@ -97,7 +97,7 @@ MAILJET_API_URL=https://api.mailjet.com/v3.1/send
 
 ## Implemented HTTP API
 
-All endpoints are under `/api/v1`. Responses use `{ "data": ..., "meta": ... }`; errors use `{ "error": { "code", "message", "details", "correlation_id" } }`.
+Business endpoints are under `/api/v1`; infrastructure endpoints `/health/live`, `/health/ready` and `/metrics` live at the server root. Responses use `{ "data": ..., "meta": ... }`; errors use `{ "error": { "code", "message", "details", "correlation_id" } }`.
 
 | Method | Path | Notes |
 |---|---|---|

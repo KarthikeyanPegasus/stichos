@@ -101,6 +101,11 @@ type notificationPreference struct {
 	Digest     bool   `json:"digest"`
 }
 
+var defaultNotificationGroups = []string{
+	"order", "invoice", "payment", "inventory", "production", "quality",
+	"machine", "dispatch", "expense", "customer", "tenant",
+}
+
 func (a *API) handleListNotificationPreferences(w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.view") {
 		return
@@ -113,14 +118,35 @@ func (a *API) handleListNotificationPreferences(w http.ResponseWriter, r *http.R
 		return
 	}
 	defer rows.Close()
-	out := []notificationPreference{}
+	saved := map[string]notificationPreference{}
 	for rows.Next() {
 		var pref notificationPreference
 		if err := rows.Scan(&pref.EventGroup, &pref.InApp, &pref.Email, &pref.Digest); err != nil {
 			a.fail(w, r, err)
 			return
 		}
+		saved[pref.EventGroup] = pref
+	}
+	if err := rows.Err(); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	// Return the effective preference set, filling sensible defaults (in-app
+	// enabled, email/digest off) for event groups the user has not customised.
+	out := make([]notificationPreference, 0, len(defaultNotificationGroups)+len(saved))
+	seen := map[string]bool{}
+	for _, group := range defaultNotificationGroups {
+		pref, ok := saved[group]
+		if !ok {
+			pref = notificationPreference{EventGroup: group, InApp: true, Email: false, Digest: false}
+		}
 		out = append(out, pref)
+		seen[group] = true
+	}
+	for group, pref := range saved {
+		if !seen[group] {
+			out = append(out, pref)
+		}
 	}
 	writeData(w, http.StatusOK, out, nil)
 }

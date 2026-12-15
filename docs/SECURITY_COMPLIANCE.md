@@ -115,7 +115,13 @@
    loopback scrapes. Worker roles no longer receive broad `orders.view` access.
 10. **Release gates**: the full PostgreSQL-backed Go suite is green on a fresh
     database, premium module/report routes return `402 FEATURE_DISABLED` on
-    Starter, and CI runs the frontend build and static checks.
+    Starter, and CI runs the frontend build, static checks and a 500 kB entry
+    bundle budget.
+11. **Edge-aware rate limiting**: when the immediate peer is a configured
+    trusted proxy, visitor identity prefers Cloudflare's `CF-Connecting-IP`
+    (overwritten at the edge) before falling back to the `X-Forwarded-For`
+    chain, so rotating edge addresses do not fragment login throttling keys.
+    Cloudflare Web Analytics is explicitly allowed by the static-host CSP.
 8. **Uploads excluded from source control** (`server/uploads/`) to avoid PII
    leaking through commits.
 9. **Documented PII inventory and control mapping** (this file).

@@ -41,6 +41,27 @@ func TestOutboxNotificationsAndPreferences(t *testing.T) {
 		t.Fatalf("expected an unread notification: %s", body)
 	}
 
+	// Effective preferences include defaults for every event group before the
+	// user has customised anything.
+	resp, body = env.do(t, http.MethodGet, "/api/v1/notification-preferences", token, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("default preferences: %d %s", resp.StatusCode, body)
+	}
+	var defaults struct {
+		Data []notificationPreference `json:"data"`
+	}
+	if err := json.Unmarshal(body, &defaults); err != nil {
+		t.Fatalf("decode preferences: %v", err)
+	}
+	if len(defaults.Data) < len(defaultNotificationGroups) {
+		t.Fatalf("expected default preferences for %d groups, got %d: %s", len(defaultNotificationGroups), len(defaults.Data), body)
+	}
+	for _, pref := range defaults.Data {
+		if !pref.InApp || pref.Email || pref.Digest {
+			t.Fatalf("unexpected default preference: %+v", pref)
+		}
+	}
+
 	resp, body = env.do(t, http.MethodPost, "/api/v1/notifications/read-all", token, map[string]any{})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("read all: %d %s", resp.StatusCode, body)
@@ -56,6 +77,10 @@ func TestOutboxNotificationsAndPreferences(t *testing.T) {
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("preference: %d %s", resp.StatusCode, body)
+	}
+	resp, body = env.do(t, http.MethodGet, "/api/v1/notification-preferences", token, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"event_group":"customer","in_app":false`) {
+		t.Fatalf("saved preference not returned: %d %s", resp.StatusCode, body)
 	}
 	resp, body = env.do(t, http.MethodPost, "/api/v1/customers", token, map[string]any{"name": "Quiet Buyer"})
 	if resp.StatusCode != http.StatusCreated {

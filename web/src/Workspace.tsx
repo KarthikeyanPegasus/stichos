@@ -1,27 +1,29 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Me, Notification, SearchHit, Subscription, adminApi, notificationsApi, platformApi, setImpersonationToken } from "./api";
 import { sewioMark } from "./assets";
 import { Overview } from "./Overview";
-import { Orders } from "./Orders";
-import { Quotations } from "./Quotations";
-import { Calendar } from "./Calendar";
-import { Production } from "./Production";
-import { Planning } from "./Planning";
-import { Workforce } from "./Workforce";
-import { Machines } from "./Machines";
-import { Quality } from "./Quality";
-import { Notifications } from "./Notifications";
-import { Reports } from "./Reports";
-import { Documents } from "./Documents";
-import { Customers } from "./Customers";
-import { Inventory } from "./Inventory";
-import { Procurement } from "./Procurement";
-import { Billing } from "./Billing";
-import { Settings, type SettingsSection } from "./Settings";
+import type { SettingsSection } from "./Settings";
 import { GlobalSearch, type SearchCommand } from "./GlobalSearch";
 import { HelpPanel } from "./HelpPanel";
 import { ShortcutHelp } from "./ShortcutHelp";
+
+const Orders = lazy(() => import("./Orders").then((m) => ({ default: m.Orders })));
+const Quotations = lazy(() => import("./Quotations").then((m) => ({ default: m.Quotations })));
+const Calendar = lazy(() => import("./Calendar").then((m) => ({ default: m.Calendar })));
+const Production = lazy(() => import("./Production").then((m) => ({ default: m.Production })));
+const Planning = lazy(() => import("./Planning").then((m) => ({ default: m.Planning })));
+const Workforce = lazy(() => import("./Workforce").then((m) => ({ default: m.Workforce })));
+const Machines = lazy(() => import("./Machines").then((m) => ({ default: m.Machines })));
+const Quality = lazy(() => import("./Quality").then((m) => ({ default: m.Quality })));
+const Notifications = lazy(() => import("./Notifications").then((m) => ({ default: m.Notifications })));
+const Reports = lazy(() => import("./Reports").then((m) => ({ default: m.Reports })));
+const Documents = lazy(() => import("./Documents").then((m) => ({ default: m.Documents })));
+const Customers = lazy(() => import("./Customers").then((m) => ({ default: m.Customers })));
+const Inventory = lazy(() => import("./Inventory").then((m) => ({ default: m.Inventory })));
+const Procurement = lazy(() => import("./Procurement").then((m) => ({ default: m.Procurement })));
+const Billing = lazy(() => import("./Billing").then((m) => ({ default: m.Billing })));
+const Settings = lazy(() => import("./Settings").then((m) => ({ default: m.Settings })));
 import { isTypingTarget, searchShortcutLabel, shortcutForPage } from "./shortcuts";
 import { useI18n } from "./i18n";
 import { observeMobileTables } from "./mobileTables";
@@ -526,6 +528,7 @@ export function Workspace({ me, onLogout }: Props) {
       <div className="app-main">
         <main className="content" id="main-content" tabIndex={-1}>
           <h1 className="sr-only">{t(`nav.${page}`)}</h1>
+          <Suspense fallback={<div className="page-stack"><p className="muted">Loading…</p></div>}>
           {me.impersonating && (
             <div className="alert alert-warning impersonation-banner" role="status">
               <span>
@@ -599,6 +602,7 @@ export function Workspace({ me, onLogout }: Props) {
               onSectionHandled={() => setSettingsSectionFocus(null)}
             />
           )}
+          </Suspense>
         </main>
       </div>
 

@@ -11,7 +11,7 @@ if (!themeInit.includes("data-theme") || !themeInit.includes("prefers-color-sche
   throw new Error("theme bootstrap missing from /theme-init.js");
 }
 const headers = await readFile(join(dist, "_headers"), "utf8");
-for (const header of ["Content-Security-Policy", "Strict-Transport-Security", "X-Frame-Options", "frame-ancestors 'none'"]) {
+for (const header of ["Content-Security-Policy", "Strict-Transport-Security", "X-Frame-Options", "frame-ancestors 'none'", "https://static.cloudflareinsights.com", "https://cloudflareinsights.com"]) {
   if (!headers.includes(header)) throw new Error(`static host security header missing: ${header}`);
 }
 const cssFiles = (await import("node:fs/promises")).readdir(join(dist, "assets"));
