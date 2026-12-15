@@ -93,10 +93,26 @@ export function Storefront({ slug }: Props) {
     setError(null);
     try {
       const result = await storefrontApi.public(slug, language, currency);
-      if (!language) setLanguage(result.data.language);
-      if (!currency) setCurrency(result.data.currency);
-      setStore(result.data);
-      document.title = `${result.data.business_name} · Order online`;
+      const data = result.data;
+      const storefront: PublicStorefront = {
+        ...data,
+        language: data.language || data.default_language || "en",
+        currency: data.currency || data.base_currency || "INR",
+        languages: Array.isArray(data.languages) && data.languages.length > 0
+          ? data.languages
+          : [data.language || data.default_language || "en"],
+        currencies: Array.isArray(data.currencies) ? data.currencies : [],
+        products: Array.isArray(data.products) ? data.products : [],
+        gallery: Array.isArray(data.gallery) ? data.gallery : [],
+        settings: {
+          ...data.settings,
+          sections: Array.isArray(data.settings?.sections) ? data.settings.sections : [],
+        },
+      };
+      if (!language) setLanguage(storefront.language);
+      if (!currency) setCurrency(storefront.currency);
+      setStore(storefront);
+      document.title = `${storefront.business_name} · Order online`;
       storefrontApi.account(slug)
         .then((current) => setAccount(current.data))
         .catch(() => setAccount(null));
