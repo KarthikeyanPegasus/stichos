@@ -53,3 +53,12 @@ production drill record with the restricted operations evidence (not in Git).
 restore succeeded into a temporary database; row counts matched for tenants
 (8→8), users (8→8), sales_orders (3→3), sales_invoices (3→3) and audit_logs
 (29→29); temporary database dropped automatically.
+
+**Drill record — 2026-12-16 (production VPS PostgreSQL 18, non-destructive):**
+dump 1,079,847 bytes, SHA-256 `48970d8dc4258fb5f5a3a65d7babfd1aaf603a5aa1f51199d5e9339b0c75784b`;
+restore into a temporary database succeeded as the PostgreSQL service user;
+row counts matched for tenants (3→3), users (5→5), sales_orders (5→5),
+sales_invoices (4→4) and audit_logs (88→88); temporary database dropped
+automatically. On a same-host VPS where the application role lacks `CREATEDB`,
+run the drill as the PostgreSQL OS user with peer connection:
+`runuser -u postgres -- env DATABASE_URL='postgresql:///sewio?host=/var/run/postgresql' sh scripts/backup-restore-drill.sh`.
