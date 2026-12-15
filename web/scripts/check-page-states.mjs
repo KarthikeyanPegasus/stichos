@@ -14,6 +14,12 @@ const pwa = await readFile(join(src, "PWA.tsx"), "utf8");
 for (const needle of ["Back online", "aria-live", "queued"]) {
   if (!pwa.includes(needle)) throw new Error(`offline banner missing ${needle}`);
 }
+const workspace = await readFile(join(src, "Workspace.tsx"), "utf8");
+for (const needle of ["savedWorkspacePage", "workspacePageKey", "localStorage.setItem(storedPageKey, page)"]) {
+  if (!workspace.includes(needle)) throw new Error(`workspace page persistence missing ${needle}`);
+}
+const settings = await readFile(join(src, "Settings.tsx"), "utf8");
+if (!settings.includes('current ? " current"')) throw new Error("current subscription plan is not highlighted");
 const pages = ["Orders.tsx", "Customers.tsx", "Inventory.tsx", "Production.tsx", "Reports.tsx", "Calendar.tsx", "Billing.tsx"];
 let adopted = 0;
 for (const page of pages) {

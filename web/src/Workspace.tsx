@@ -22,7 +22,7 @@ import { Settings, type SettingsSection } from "./Settings";
 import { GlobalSearch, type SearchCommand } from "./GlobalSearch";
 import { HelpPanel } from "./HelpPanel";
 import { ShortcutHelp } from "./ShortcutHelp";
-import { isTypingTarget, shortcutForPage } from "./shortcuts";
+import { isTypingTarget, searchShortcutLabel, shortcutForPage } from "./shortcuts";
 import { useI18n } from "./i18n";
 import { observeMobileTables } from "./mobileTables";
 
@@ -61,6 +61,20 @@ const navGroups: { label: string; keys: Page[] }[] = [
   { label: "Insights", keys: ["reports", "documents"] },
   { label: "System", keys: ["settings"] },
 ];
+
+function workspacePageKey(userID: string): string {
+  return `sewio.workspace.page.${userID}`;
+}
+
+function savedWorkspacePage(userID: string): Page {
+  try {
+    const saved = localStorage.getItem(workspacePageKey(userID));
+    if (saved === "notifications" || nav.some((item) => item.key === saved)) return saved as Page;
+  } catch {
+    // Keep the workspace usable if browser storage is disabled.
+  }
+  return "overview";
+}
 
 const searchCommandDetails: Record<Page, { sublabel: string; keywords: string; icon: string }> = {
   overview: { sublabel: "Dashboard, KPIs and alerts", keywords: "dashboard home stats", icon: "▦" },
@@ -113,7 +127,7 @@ function NavIcon({ name }: { name: Page }) {
 }
 
 export function Workspace({ me, onLogout }: Props) {
-  const [page, setPage] = useState<Page>("overview");
+  const [page, setPage] = useState<Page>(() => savedWorkspacePage(me.user.id));
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [searchFocus, setSearchFocus] = useState<SearchHit | null>(null);
@@ -133,6 +147,7 @@ export function Workspace({ me, onLogout }: Props) {
   const profileRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const tenant = me.active_tenant;
+  const storedPageKey = workspacePageKey(me.user.id);
   const roles = me.membership?.roles.join(", ") ?? "";
   const { t } = useI18n();
   const clearSearchFocus = () => setSearchFocus(null);
@@ -149,6 +164,14 @@ export function Workspace({ me, onLogout }: Props) {
   useEffect(() => {
     localStorage.setItem("sewio.sidebar.collapsed", collapsed ? "1" : "0");
   }, [collapsed]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(storedPageKey, page);
+    } catch {
+      // Navigation continues to work if browser storage is disabled.
+    }
+  }, [page, storedPageKey]);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -422,7 +445,7 @@ export function Workspace({ me, onLogout }: Props) {
 
         <button type="button" className="global-search-trigger" onClick={() => { setSearchOpen(true); setMobileNavOpen(false); }}>
           <span aria-hidden="true">⌕</span>
-          {!collapsed && <><span>{t("common.search")}</span><kbd>⌘K</kbd></>}
+          {!collapsed && <><span>{t("common.search")}</span><kbd>{searchShortcutLabel()}</kbd></>}
         </button>
 
         <nav aria-label="Primary">

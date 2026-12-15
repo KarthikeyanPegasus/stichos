@@ -3648,6 +3648,7 @@ tr.is-focused td { background: rgba(0, 113, 227, 0.08); }
   color: inherit; font: inherit; font-size: 0.7rem; padding: 0.38rem 0.5rem;
   border-radius: 9px; cursor: pointer;
 }
+.sf-filter-clear { border: 0; padding: 0.4rem 0.55rem; background: transparent; color: var(--sf-accent); font: inherit; font-size: 0.72rem; text-decoration: underline; cursor: pointer; }
 .sf-product-image { width: 100%; height: 100%; object-fit: cover; display: block; }
 .sf-product-art { height: 132px; }
 .sf-product-art .sf-product-gsm, .sf-product-art .sf-product-index { z-index: 1; }
@@ -3810,6 +3811,7 @@ tr.is-focused td { background: rgba(0, 113, 227, 0.08); }
 }
 .plan-choice:hover { border-color: var(--accent); }
 .plan-choice.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.plan-choice.current { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 .plan-choice span { font-size: 0.72rem; color: var(--muted); }
 .plan-choice strong { font-size: 1rem; letter-spacing: -0.02em; }
 .plan-choice small { font-size: 0.64rem; color: var(--faint); text-transform: capitalize; }

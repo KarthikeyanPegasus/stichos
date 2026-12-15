@@ -157,15 +157,15 @@ export function Storefront({ slug }: Props) {
   const minOrder = Number(settings.min_order_value) || 0;
   const belowMinimum = minOrder > 0 && grandTotal > 0 && grandTotal < minOrder;
   const canOrder = settings.ordering_enabled && store.products.length > 0;
-  const categories = [...new Set(store.products.map((product) => product.category).filter(Boolean))] as string[];
+  const categories = [...new Set(store.products.map((product) => product.category?.trim()).filter((category): category is string => Boolean(category)))];
   const visibleProducts = store.products
     .filter((product) => {
       const term = catalogueQuery.trim().toLowerCase();
       const matchesQuery = !term ||
-        product.name.toLowerCase().includes(term) ||
-        product.sku.toLowerCase().includes(term) ||
+        (product.name ?? "").toLowerCase().includes(term) ||
+        (product.sku ?? "").toLowerCase().includes(term) ||
         (product.category ?? "").toLowerCase().includes(term);
-      const matchesCategory = catalogueCategory === "all" || product.category === catalogueCategory;
+      const matchesCategory = catalogueCategory === "all" || product.category?.trim() === catalogueCategory;
       return matchesQuery && matchesCategory;
     })
     .sort((a, b) => {
@@ -426,7 +426,7 @@ export function Storefront({ slug }: Props) {
               <span className="sf-eyebrow">Catalogue</span>
               <h2>Choose your fabrics</h2>
             </div>
-            <span className="sf-catalogue-count">
+            <span className="sf-catalogue-count" role="status" aria-live="polite">
               {visibleProducts.length} of {store.products.length} product{store.products.length === 1 ? "" : "s"}
             </span>
           </div>
@@ -444,12 +444,13 @@ export function Storefront({ slug }: Props) {
               </label>
               {categories.length > 0 && (
                 <div className="sf-category-chips" role="group" aria-label="Filter by category">
-                  <button type="button" className={catalogueCategory === "all" ? "active" : ""} onClick={() => setCatalogueCategory("all")}>All</button>
+                  <button type="button" className={catalogueCategory === "all" ? "active" : ""} aria-pressed={catalogueCategory === "all"} onClick={() => setCatalogueCategory("all")}>All</button>
                   {categories.map((category) => (
                     <button
                       type="button"
                       key={category}
                       className={catalogueCategory === category ? "active" : ""}
+                      aria-pressed={catalogueCategory === category}
                       onClick={() => setCatalogueCategory(category)}
                     >
                       {category}
@@ -462,6 +463,11 @@ export function Storefront({ slug }: Props) {
                 <option value="price-low">Price: low to high</option>
                 <option value="price-high">Price: high to low</option>
               </select>
+              {(catalogueQuery || catalogueCategory !== "all") && (
+                <button type="button" className="sf-filter-clear" onClick={() => { setCatalogueQuery(""); setCatalogueCategory("all"); }}>
+                  Clear filters
+                </button>
+              )}
             </div>
           )}
 

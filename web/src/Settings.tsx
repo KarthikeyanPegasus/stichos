@@ -147,7 +147,8 @@ export function Settings({ me, onNavigate, initialSection, onSectionHandled }: P
       setSubscription(subRes?.data ?? null);
       setPlans(planRes?.data ?? []);
       setSubscriptionInvoices(invoiceRes?.data ?? []);
-      setCheckoutPlan((current) => current || planRes?.data?.[0]?.id || "");
+      const activePlanID = planRes?.data?.find((plan) => plan.code === subRes?.data?.plan.code)?.id;
+      setCheckoutPlan((current) => activePlanID || current || planRes?.data?.[0]?.id || "");
       setInvitations(inviteRes?.data ?? []);
       setScheduledExports(scheduleRes?.data ?? []);
       setMembers(memberRes?.data ?? []);
@@ -663,7 +664,7 @@ export function Settings({ me, onNavigate, initialSection, onSectionHandled }: P
                     return (
                       <div
                         key={plan.id}
-                        className={`plan-choice${checkoutPlan === plan.id ? " selected" : ""}`}
+                        className={`plan-choice${current ? " current" : ""}${checkoutPlan === plan.id ? " selected" : ""}`}
                         onClick={() => setCheckoutPlan(plan.id)}
                       >
                         <span>{plan.name}{current ? " · current" : ""}</span>

@@ -25,8 +25,12 @@ export const navigationShortcuts: NavigationShortcut[] = [
   { key: "n", page: "notifications", label: "Notifications" },
 ];
 
+export function searchShortcutLabel(platform = typeof navigator === "undefined" ? "" : navigator.platform): string {
+  return /mac|iphone|ipad|ipod/i.test(platform) ? "⌘K" : "Ctrl+K";
+}
+
 export const shortcutHelp = [
-  { keys: "⌘K / Ctrl K", label: "Search the workspace" },
+  { keys: searchShortcutLabel(), label: "Search the workspace" },
   { keys: "/", label: "Open search" },
   { keys: "g then key", label: "Go to a page (see list below)" },
   { keys: "n", label: "New order" },

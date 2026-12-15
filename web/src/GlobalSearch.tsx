@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, SearchHit, searchApi } from "./api";
-import type { ShortcutPage } from "./shortcuts";
+import { searchShortcutLabel, type ShortcutPage } from "./shortcuts";
 
 export type SearchPage = ShortcutPage | "platform";
 
@@ -204,7 +204,7 @@ export function GlobalSearch({ open, onClose, onNavigate, commands }: Props) {
         <div className="search-foot">
           <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
           <span><kbd>Enter</kbd> open</span>
-          <span><kbd>⌘K</kbd> anywhere</span>
+          <span><kbd>{searchShortcutLabel()}</kbd> anywhere</span>
         </div>
       </div>
     </div>
