@@ -11,6 +11,11 @@ func TestPlanEntitlementEnforcement(t *testing.T) {
 	env := newTestEnv(t, nil, nil)
 	reg := env.register(t, "entitlements@sewio.test", "SuperSecret123", "Entitlement Owner", "Entitlement Works")
 	token := reg.Data.SessionToken
+	// Plan changes are a platform-administrator operation; grant admin for
+	// this test of administrative limit enforcement.
+	if _, err := env.pool.Exec(t.Context(), `INSERT INTO platform_admins (user_id) VALUES ($1)`, reg.Data.User.ID); err != nil {
+		t.Fatalf("grant platform admin: %v", err)
+	}
 	// New test workspaces default to the enterprise plan; this test exercises
 	// the Starter limits, so downgrade before making requests.
 	if _, err := env.pool.Exec(t.Context(), `

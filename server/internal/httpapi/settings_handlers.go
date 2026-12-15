@@ -103,7 +103,14 @@ func (a *API) handleGetSubscription(w http.ResponseWriter, r *http.Request, p id
 }
 
 func (a *API) handleChangeSubscription(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.manage") {
+	if !requireTenant(w, r, p) {
+		return
+	}
+	// Plan changes are billing operations. Tenant owners must use the paid
+	// checkout/activation flow; only platform administrators may perform direct
+	// administrative plan changes.
+	if !p.PlatformAdmin {
+		writeError(w, r, http.StatusForbidden, "FORBIDDEN", "Plan changes require a completed checkout. Use Settings → Plan to purchase or change your plan.")
 		return
 	}
 	var req struct {

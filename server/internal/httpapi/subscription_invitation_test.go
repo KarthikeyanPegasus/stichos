@@ -16,6 +16,9 @@ func TestSubscriptionsAndInvitations(t *testing.T) {
 	}
 	registered := env.register(t, "admin@sewio.test", "SuperSecret123", "Admin Owner", "Admin Works")
 	token := registered.Data.SessionToken
+	if _, err := env.pool.Exec(t.Context(), `INSERT INTO platform_admins (user_id) VALUES ($1)`, registered.Data.User.ID); err != nil {
+		t.Fatalf("grant platform admin: %v", err)
+	}
 
 	resp, body := env.do(t, http.MethodGet, "/api/v1/settings/subscription", token, nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"code":"starter"`) ||

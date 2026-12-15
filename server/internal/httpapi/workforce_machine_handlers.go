@@ -455,6 +455,19 @@ type machineRequest struct {
 	Notes        string `json:"notes"`
 }
 
+func validateMachineStatus(status string) (string, error) {
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status == "" {
+		status = "available"
+	}
+	switch status {
+	case "available", "in_use", "breakdown", "maintenance", "inactive":
+		return status, nil
+	default:
+		return "", invalid("status", "INVALID", "Status must be available, in_use, breakdown, maintenance or inactive.")
+	}
+}
+
 func (a *API) handleCreateMachine(w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "machines.create") {
 		return
@@ -469,12 +482,15 @@ func (a *API) handleCreateMachine(w http.ResponseWriter, r *http.Request, p iden
 		a.fail(w, r, invalid("name", "REQUIRED", "Machine name is required."))
 		return
 	}
-	if req.Status == "" {
-		req.Status = "available"
+	status, err := validateMachineStatus(req.Status)
+	if err != nil {
+		a.fail(w, r, err)
+		return
 	}
+	req.Status = status
 	tenantID := p.ActiveTenant.ID
 	var id string
-	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		code := strings.ToUpper(strings.TrimSpace(req.Code))
 		if code == "" {
 			generated, err := numbering.Next(r.Context(), tx, tenantID, "machine", "MCH-", 4)
@@ -555,11 +571,14 @@ func (a *API) handleUpdateMachine(w http.ResponseWriter, r *http.Request, p iden
 		a.fail(w, r, invalid("name", "REQUIRED", "Machine name is required."))
 		return
 	}
-	if req.Status == "" {
-		req.Status = "available"
+	status, err := validateMachineStatus(req.Status)
+	if err != nil {
+		a.fail(w, r, err)
+		return
 	}
+	req.Status = status
 	var m machine
-	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		var err error
 		m, err = scanMachine(tx.QueryRow(r.Context(), `
 			UPDATE machines SET name=$3, machine_type=$4, manufacturer=$5, model=$6,

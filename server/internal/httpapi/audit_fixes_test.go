@@ -408,6 +408,61 @@ func TestProductionConsumesBOMAndBlocksShortage(t *testing.T) {
 	}
 }
 
+func TestTenantOwnerCannotSelfChangePlanWithoutPayment(t *testing.T) {
+	env := newTestEnv(t, nil, nil)
+	if _, err := env.pool.Exec(t.Context(), `
+		UPDATE platform_signup_defaults SET default_plan_code='starter', trial_days=14 WHERE singleton`); err != nil {
+		t.Fatalf("seed starter defaults: %v", err)
+	}
+	reg := env.register(t, "plan-bypass@sewio.test", "SuperSecret123", "Bypass Owner", "Bypass Works")
+	token := reg.Data.SessionToken
+	tenantID := reg.Data.ActiveTenant.ID
+	for _, plan := range []string{"growth", "enterprise", "starter"} {
+		resp, body := env.do(t, http.MethodPost, "/api/v1/settings/subscription/change", token, map[string]any{"plan_code": plan})
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "FORBIDDEN") {
+			t.Fatalf("owner self-change to %s = %d %s, want 403 FORBIDDEN", plan, resp.StatusCode, body)
+		}
+		var code string
+		if err := env.pool.QueryRow(t.Context(), `
+			SELECT p.code FROM subscriptions s JOIN plans p ON p.id=s.plan_id
+			WHERE s.tenant_id=$1 ORDER BY s.created_at DESC LIMIT 1`, tenantID).Scan(&code); err != nil {
+			t.Fatal(err)
+		}
+		if code != "starter" {
+			t.Fatalf("plan changed after rejected %s request: %s", plan, code)
+		}
+	}
+	resp, body := env.do(t, http.MethodGet, "/api/v1/suppliers", token, nil)
+	if resp.StatusCode != http.StatusPaymentRequired || !strings.Contains(string(body), "FEATURE_DISABLED") {
+		t.Fatalf("premium route after rejected upgrade = %d %s, want 402", resp.StatusCode, body)
+	}
+}
+
+func TestMachineStatusValidation(t *testing.T) {
+	env := newTestEnv(t, nil, nil)
+	reg := env.register(t, "machine-status@sewio.test", "SuperSecret123", "Machine Owner", "Machine Works")
+	token := reg.Data.SessionToken
+	resp, body := env.do(t, http.MethodPost, "/api/v1/machines", token, map[string]any{
+		"name": "Bad Status Machine", "status": "active",
+	})
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), "VALIDATION_ERROR") {
+		t.Fatalf("invalid machine status = %d %s, want 422 VALIDATION_ERROR", resp.StatusCode, body)
+	}
+	resp, body = env.do(t, http.MethodPost, "/api/v1/machines", token, map[string]any{
+		"name": "Good Machine", "status": "available",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("valid machine = %d %s", resp.StatusCode, body)
+	}
+	machineID := decodeDataID(t, body)
+	resp, body = env.do(t, http.MethodPatch, "/api/v1/machines/"+machineID, token, map[string]any{
+		"name": "Good Machine", "status": "active",
+	})
+	if resp.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(body), "VALIDATION_ERROR") {
+		t.Fatalf("invalid machine update status = %d %s, want 422 VALIDATION_ERROR", resp.StatusCode, body)
+	}
+}
+
 func TestMetricsRejectsProxiedPublicRequests(t *testing.T) {
 	env := newTestEnv(t, nil, nil)
 	resp, _ := env.doWithHeaders(t, http.MethodGet, "/metrics", "", nil, map[string]string{

@@ -122,6 +122,11 @@
     (overwritten at the edge) before falling back to the `X-Forwarded-For`
     chain, so rotating edge addresses do not fragment login throttling keys.
     Cloudflare Web Analytics is explicitly allowed by the static-host CSP.
+12. **Billing integrity**: direct plan changes via
+    `/api/v1/settings/subscription/change` are restricted to platform
+    administrators. Tenant owners must complete the paid checkout/activation
+    flow; self-service upgrade/downgrade requests return `403 FORBIDDEN` and
+    leave the subscription unchanged.
 8. **Uploads excluded from source control** (`server/uploads/`) to avoid PII
    leaking through commits.
 9. **Documented PII inventory and control mapping** (this file).

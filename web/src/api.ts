@@ -1271,7 +1271,6 @@ export const adminApi = {
     request<unknown>(`/api/v1/tax-periods/close`, { method: "POST", body: JSON.stringify({ period_start, period_end }) }),
   subscription: () => request<Subscription>("/api/v1/settings/subscription"),
   plans: () => listRequest<Plan>("/api/v1/plans"),
-  changePlan: (plan_code: string) => request<Subscription>("/api/v1/settings/subscription/change", { method: "POST", body: JSON.stringify({ plan_code }) }),
   subscriptionInvoices: () => listRequest<SubscriptionInvoice>("/api/v1/settings/subscription/invoices"),
   usage: () => request<UsageResponse>("/api/v1/settings/usage"),
   cancelSubscription: () => request<{ status: string }>("/api/v1/settings/subscription/cancel", { method: "POST", body: "{}" }),
