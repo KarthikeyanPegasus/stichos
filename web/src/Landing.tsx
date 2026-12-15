@@ -822,7 +822,7 @@ export function Landing() {
               two: opinionated enough to work on day one, flexible enough for a real garment unit.
             </p>
           </div>
-          <div className="landing-compare-wrap">
+          <div className="landing-compare-wrap" tabIndex={0} role="region" aria-label="Comparison of Sewio with spreadsheets and generic ERP">
             <table className="landing-compare">
               <thead>
                 <tr><th>Area</th><th>Spreadsheets</th><th>Generic ERP</th><th className="is-sewio">Sewio</th></tr>

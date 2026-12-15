@@ -196,6 +196,40 @@ func (a *API) auth(next func(http.ResponseWriter, *http.Request, identity.Princi
 	}
 }
 
+// metricsAuth restricts Prometheus metrics to an explicit scrape token,
+// platform-admin Bearer sessions, or direct loopback scrapes that did not pass
+// through a reverse proxy. Public ingress requests are rejected.
+func (a *API) metricsAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if expected := a.cfg.MetricsToken; expected != "" {
+			provided := bearerToken(r)
+			if provided == "" {
+				provided = strings.TrimSpace(r.Header.Get("X-Metrics-Token"))
+			}
+			if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1 {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		if token := bearerToken(r); token != "" {
+			if principal, err := a.identity.Authenticate(r.Context(), token); err == nil && principal.PlatformAdmin {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		peer := r.RemoteAddr
+		if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+			peer = host
+		}
+		ip := net.ParseIP(peer)
+		if ip != nil && ip.IsLoopback() && r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("Forwarded") == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		writeError(w, r, http.StatusForbidden, "FORBIDDEN", "Metrics are restricted to trusted scrapers or platform administrators.")
+	})
+}
+
 func bearerToken(r *http.Request) string {
 	h := r.Header.Get("Authorization")
 	if strings.HasPrefix(h, "Bearer ") {

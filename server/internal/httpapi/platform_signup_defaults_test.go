@@ -11,6 +11,10 @@ import (
 
 func TestPlatformSignupDefaultsControlNewTenantPlanAndTrial(t *testing.T) {
 	env := newTestEnv(t, nil, nil)
+	if _, err := env.pool.Exec(t.Context(), `
+		UPDATE platform_signup_defaults SET default_plan_code='starter', trial_days=14 WHERE singleton`); err != nil {
+		t.Fatalf("seed starter defaults: %v", err)
+	}
 	admin := env.register(t, "signup-admin@sewio.test", "SuperSecret123", "Signup Admin", "Signup Admin Works")
 	if _, err := env.pool.Exec(t.Context(), `INSERT INTO platform_admins (user_id) VALUES ($1)`, admin.Data.User.ID); err != nil {
 		t.Fatalf("grant platform admin: %v", err)

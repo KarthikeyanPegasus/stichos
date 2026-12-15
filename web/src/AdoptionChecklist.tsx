@@ -16,12 +16,13 @@ export function AdoptionChecklist({ me, onOpenSection, onNavigate }: Props) {
   const [status, setStatus] = useState<OnboardingStatus | null>(null);
   const [storefront, setStorefront] = useState<StorefrontAdmin | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const hasStorefront = me.features?.["module.storefront"] !== false;
 
   useEffect(() => {
     let cancelled = false;
     Promise.all([
       api.onboarding().catch(() => null),
-      storefrontApi.settings().catch(() => null),
+      hasStorefront ? storefrontApi.settings().catch(() => null) : Promise.resolve(null),
     ]).then(([onboarding, shop]) => {
       if (cancelled) return;
       setStatus(onboarding?.data ?? null);
@@ -30,7 +31,7 @@ export function AdoptionChecklist({ me, onOpenSection, onNavigate }: Props) {
       if (!cancelled) setError(err instanceof ApiError ? err.message : "Could not load workspace setup.");
     });
     return () => { cancelled = true; };
-  }, []);
+  }, [hasStorefront]);
 
   const items: { key: string; label: string; complete: boolean; action?: Action }[] = [
     {
@@ -63,12 +64,12 @@ export function AdoptionChecklist({ me, onOpenSection, onNavigate }: Props) {
       complete: Boolean(status?.checklist.find((item) => item.key === "team")?.complete),
       action: { label: "Invite", run: () => onOpenSection("team") },
     },
-    {
+    ...(hasStorefront ? [{
       key: "storefront",
       label: "Publish your order page",
       complete: Boolean(storefront?.settings.enabled),
       action: { label: "Open", run: () => onOpenSection("storefront") },
-    },
+    }] : []),
     {
       key: "mfa",
       label: "Protect sign-in with MFA",

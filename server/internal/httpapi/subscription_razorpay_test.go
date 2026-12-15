@@ -29,6 +29,7 @@ func TestRazorpayStandardCheckoutVerifyActivatesPlan(t *testing.T) {
 
 	resp, body := env.do(t, http.MethodPut, "/api/v1/platform/payments/razorpay", admin.Data.SessionToken, map[string]any{
 		"enabled": true, "key_id": "rzp_test_standard", "key_secret": "standard-checkout-secret",
+		"webhook_secret": "standard-webhook-secret",
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("enable razorpay: %d %s", resp.StatusCode, body)

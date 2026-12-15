@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import { PageLoading, PageError, PageEmpty } from "./PageState";
-import { adminApi, api, ApiError, BuyerChangeRequest, Customer, Delivery, Me, OrderMessage, OrderTimelineEvent, SalesOrder, SavedView, TenantMember, orderApprovalApi, salesApi } from "./api";
+import { adminApi, api, ApiError, BuyerChangeRequest, Customer, Delivery, Me, OrderMessage, OrderTimelineEvent, Product, ProductVariant, SalesOrder, SavedView, TenantMember, opsApi, orderApprovalApi, salesApi } from "./api";
 import { addDaysISO, formatDate, formatMoney, humanize, statusTone, todayISO } from "./format";
 import { Attachments } from "./Attachments";
 import { UnitSelect } from "./UnitSelect";
@@ -26,6 +26,10 @@ const ORDER_COLUMN_DEFS = [
 ];
 
 type LineDraft = {
+  product_id: string;
+  variant_id: string;
+  size: string;
+  color: string;
   description: string;
   quantity: string;
   unit: string;
@@ -34,11 +38,16 @@ type LineDraft = {
   discount_percent: string;
 };
 
-const newLine = (): LineDraft => ({ description: "", quantity: "1", unit: "pcs", unit_rate: "", tax_rate: "0", discount_percent: "0" });
+const newLine = (): LineDraft => ({
+  product_id: "", variant_id: "", size: "", color: "",
+  description: "", quantity: "1", unit: "pcs", unit_rate: "", tax_rate: "0", discount_percent: "0",
+});
 
 export function Orders({ me, onNavigate, newOrderSignal = 0, focusOrderID, onFocusHandled }: Props) {
   const [orders, setOrders] = useState<SalesOrder[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [variantsByProduct, setVariantsByProduct] = useState<Record<string, ProductVariant[]>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -130,12 +139,14 @@ export function Orders({ me, onNavigate, newOrderSignal = 0, focusOrderID, onFoc
     api.tablePreference("orders").then((result) => { if (result.data.columns && result.data.columns.length > 0) setColumns(result.data.columns); }).catch(() => undefined);
     adminApi.members().then((result) => setMembers(result.data)).catch(() => undefined);
     try {
-      const [orderRes, customerRes] = await Promise.all([
+      const [orderRes, customerRes, productRes] = await Promise.all([
         salesApi.orders("?limit=100"),
         api.customers("?limit=100"),
+        opsApi.products("?limit=200").catch(() => null),
       ]);
       setOrders(orderRes.data);
       setCustomers(customerRes.data);
+      setProducts((productRes?.data ?? []).filter((product) => product.status === "active"));
       if (!form.customer_id && customerRes.data.length > 0) {
         setForm((prev) => ({ ...prev, customer_id: customerRes.data[0].id }));
       }
@@ -155,6 +166,10 @@ export function Orders({ me, onNavigate, newOrderSignal = 0, focusOrderID, onFoc
       const result = await salesApi.createOrder({
         ...form,
         lines: lines.map((line) => ({
+          product_id: line.product_id,
+          variant_id: line.variant_id,
+          size: line.size,
+          color: line.color,
           description: line.description,
           quantity: line.quantity,
           unit: line.unit,
@@ -300,11 +315,17 @@ export function Orders({ me, onNavigate, newOrderSignal = 0, focusOrderID, onFoc
   }
 
   async function cancelOrder() {
-    if (!selected || !window.confirm(`Cancel order ${selected.order_number}? This cannot be undone.`)) return;
+    if (!selected) return;
+    const cancellationReason = reason.trim();
+    if (cancellationReason.length < 3) {
+      setError("Enter a cancellation reason of at least 3 characters before cancelling the order.");
+      return;
+    }
+    if (!window.confirm(`Cancel order ${selected.order_number}? Open work orders, planned deliveries and reservations will be reconciled.`)) return;
     setSaving(true);
     setError(null);
     try {
-      await salesApi.cancelOrder(selected.id, reason || "Cancelled by user");
+      await salesApi.cancelOrder(selected.id, cancellationReason);
       setNotice(`Order ${selected.order_number} cancelled.`);
       await refreshSelected();
     } catch (err) {
@@ -632,8 +653,35 @@ export function Orders({ me, onNavigate, newOrderSignal = 0, focusOrderID, onFoc
                 {lines.map((line, index) => (
                   <div className="line-row" key={index}>
                     <label className="grow">
+                      Style / product
+                      <select value={line.product_id} onChange={(e) => setLineProduct(index, e.target.value)}>
+                        <option value="">Custom / free text</option>
+                        {products.map((product) => (
+                          <option key={product.id} value={product.id}>{product.name} · {product.sku}</option>
+                        ))}
+                      </select>
+                    </label>
+                    {line.product_id && (
+                      <label>
+                        Variant
+                        <select value={line.variant_id} onChange={(e) => setLineVariant(index, e.target.value)}>
+                          <option value="">No specific variant</option>
+                          {(variantsByProduct[line.product_id] ?? []).filter((variant) => variant.status === "active").map((variant) => (
+                            <option key={variant.id} value={variant.id}>
+                              {variant.variant_code}{variant.size ? ` · ${variant.size}` : ""}{variant.color ? ` · ${variant.color}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <label className="grow">
                       Description
-                      <input value={line.description} onChange={(e) => updateLine(index, "description", e.target.value)} required />
+                      <input
+                        value={line.description}
+                        onChange={(e) => updateLine(index, "description", e.target.value)}
+                        placeholder={line.product_id ? "Auto from product / variant" : "Item or style description"}
+                        required={!line.product_id}
+                      />
                     </label>
                     <label>
                       Qty
@@ -727,7 +775,12 @@ export function Orders({ me, onNavigate, newOrderSignal = 0, focusOrderID, onFoc
               <tbody>
                 {(selected.lines ?? []).map((line) => (
                   <tr key={line.id}>
-                    <td>{line.description}</td>
+                    <td>
+                      {line.description}
+                      {line.variant_code && !line.description.includes(line.variant_code) && (
+                        <span className="muted small"> · {[line.variant_code, line.size, line.color].filter(Boolean).join(" / ")}</span>
+                      )}
+                    </td>
                     <td className="num">{Number(line.quantity).toLocaleString("en-IN")} {line.unit}</td>
                     <td className="num">{Number(line.delivered_quantity).toLocaleString("en-IN")}</td>
                     <td className="num">{formatMoney(line.unit_rate)}</td>
@@ -800,7 +853,7 @@ export function Orders({ me, onNavigate, newOrderSignal = 0, focusOrderID, onFoc
                 </label>
                 <label className="grow">
                   Reason
-                  <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Customer request" />
+                  <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Required to cancel · optional for reschedule" />
                 </label>
                 <button className="btn btn-primary" type="submit" disabled={saving}>Reschedule</button>
               </form>
@@ -1044,5 +1097,47 @@ export function Orders({ me, onNavigate, newOrderSignal = 0, focusOrderID, onFoc
 
   function updateLine(index: number, key: keyof LineDraft, value: string) {
     setLines(lines.map((line, i) => (i === index ? { ...line, [key]: value } : line)));
+  }
+
+  function autoDescription(line: LineDraft): string {
+    const product = products.find((item) => item.id === line.product_id);
+    if (!product) return line.description;
+    const variant = (variantsByProduct[line.product_id] ?? []).find((item) => item.id === line.variant_id);
+    const attrs = variant
+      ? [variant.variant_code, variant.size ? `Size ${variant.size}` : "", variant.color ? `Colour ${variant.color}` : ""].filter(Boolean)
+      : [line.size ? `Size ${line.size}` : "", line.color ? `Colour ${line.color}` : ""].filter(Boolean);
+    return attrs.length > 0 ? `${product.name} (${attrs.join(", ")})` : product.name;
+  }
+
+  function setLineProduct(index: number, productID: string) {
+    const product = products.find((item) => item.id === productID);
+    setLines((current) => current.map((line, i) => {
+      if (i !== index) return line;
+      const next: LineDraft = {
+        ...line, product_id: productID, variant_id: "", size: "", color: "", description: "",
+        unit_rate: line.unit_rate || (product?.default_sale_rate ?? ""),
+        tax_rate: line.tax_rate !== "0" ? line.tax_rate : (product?.default_tax_rate ?? "0"),
+      };
+      next.description = product ? autoDescription(next) : "";
+      return next;
+    }));
+    if (productID && !variantsByProduct[productID]) {
+      opsApi.productVariants(productID)
+        .then((result) => setVariantsByProduct((current) => ({ ...current, [productID]: result.data })))
+        .catch(() => setVariantsByProduct((current) => ({ ...current, [productID]: [] })));
+    }
+  }
+
+  function setLineVariant(index: number, variantID: string) {
+    setLines((current) => current.map((line, i) => {
+      if (i !== index) return line;
+      const variant = (variantsByProduct[line.product_id] ?? []).find((item) => item.id === variantID);
+      const next: LineDraft = {
+        ...line, variant_id: variantID,
+        size: variant?.size ?? "", color: variant?.color ?? "",
+      };
+      next.description = autoDescription(next);
+      return next;
+    }));
   }
 }

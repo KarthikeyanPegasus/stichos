@@ -367,7 +367,7 @@ func (a *API) handleDeliveryChallanPDF(w http.ResponseWriter, r *http.Request, p
 	pdfTableHeader(pdf, []string{"#", "Item", "Quantity", "Unit"}, widths)
 	for i, line := range d.Lines {
 		pdf.CellFormat(widths[0], 6, fmt.Sprintf("%d", i+1), "B", 0, "L", false, 0, "")
-		pdf.CellFormat(widths[1], 6, line.Description, "B", 0, "L", false, 0, "")
+		pdf.CellFormat(widths[1], 6, deliveryLineDisplay(line), "B", 0, "L", false, 0, "")
 		pdf.CellFormat(widths[2], 6, line.Quantity, "B", 0, "R", false, 0, "")
 		pdf.CellFormat(widths[3], 6, "", "B", 1, "R", false, 0, "")
 	}

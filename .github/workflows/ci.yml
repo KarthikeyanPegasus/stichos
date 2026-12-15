@@ -78,6 +78,17 @@ jobs:
         working-directory: web
         run: npm run build
 
+      - name: Frontend static checks
+        working-directory: web
+        run: |
+          npm run check:a11y
+          npm run check:shortcuts
+          npm run check:storefront-a11y
+          npm run check:states
+          npm run check:mobile
+          npm run check:pwa
+          npm run check:i18n
+
   docker:
     name: Docker image
     runs-on: ubuntu-latest

@@ -3,8 +3,16 @@ import { join } from "node:path";
 
 const dist = join(process.cwd(), "dist");
 const index = await readFile(join(dist, "index.html"), "utf8");
-if (!index.includes("data-theme") || !index.includes("prefers-color-scheme")) {
-  throw new Error("theme bootstrap missing from index.html");
+if (!index.includes('src="/theme-init.js"') || index.includes("<script>\n")) {
+  throw new Error("theme bootstrap must be the external /theme-init.js script (CSP forbids inline scripts)");
+}
+const themeInit = await readFile(join(dist, "theme-init.js"), "utf8");
+if (!themeInit.includes("data-theme") || !themeInit.includes("prefers-color-scheme")) {
+  throw new Error("theme bootstrap missing from /theme-init.js");
+}
+const headers = await readFile(join(dist, "_headers"), "utf8");
+for (const header of ["Content-Security-Policy", "Strict-Transport-Security", "X-Frame-Options", "frame-ancestors 'none'"]) {
+  if (!headers.includes(header)) throw new Error(`static host security header missing: ${header}`);
 }
 const cssFiles = (await import("node:fs/promises")).readdir(join(dist, "assets"));
 let css = "";

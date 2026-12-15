@@ -153,20 +153,24 @@ export function Production({ me }: Props) {
 
   async function load() {
     setLoading(true); setError(null);
+    const hasPlanning = me.features?.["module.planning"] !== false;
+    const hasProcurement = me.features?.["module.procurement"] !== false;
+    const hasWorkforce = me.features?.["module.workforce"] !== false;
+    const hasMachines = me.features?.["module.machines"] !== false;
     try {
       const [routeRes, orderRes, entryRes, dailyRes, salesRes, wipRes, centerRes, capacityRes, supplierRes, workerRes, machineRes, shiftRes] = await Promise.all([
         productionApi.routes(),
         productionApi.workOrders(),
         productionApi.entries(),
         productionApi.daily(),
-        salesApi.orders("?limit=100").catch(() => null),
+        salesApi.orders("?limit=100").catch((err) => err instanceof ApiError && err.status === 403 ? null : Promise.reject(err)),
         productionExtrasApi.wip().catch(() => null),
-        productionExtrasApi.workCenters().catch(() => null),
-        productionExtrasApi.capacity(todayISO(), addDaysISO(7)).catch(() => null),
-        opsApi.suppliers().catch(() => null),
-        peopleApi.workers().catch(() => null),
-        peopleApi.machines().catch(() => null),
-        configApi.shifts().catch(() => null),
+        hasMachines ? productionExtrasApi.workCenters().catch(() => null) : Promise.resolve(null),
+        hasPlanning ? productionExtrasApi.capacity(todayISO(), addDaysISO(7)).catch(() => null) : Promise.resolve(null),
+        hasProcurement ? opsApi.suppliers().catch(() => null) : Promise.resolve(null),
+        hasWorkforce ? peopleApi.workers().catch(() => null) : Promise.resolve(null),
+        hasMachines ? peopleApi.machines().catch(() => null) : Promise.resolve(null),
+        hasWorkforce ? configApi.shifts().catch(() => null) : Promise.resolve(null),
       ]);
       setRoutes(routeRes.data);
       setOrders(orderRes.data);

@@ -21,18 +21,23 @@ import (
 )
 
 type orderLine struct {
-	ID                string `json:"id"`
-	Description       string `json:"description"`
-	Quantity          string `json:"quantity"`
-	Unit              string `json:"unit"`
-	UnitRate          string `json:"unit_rate"`
-	TaxRate           string `json:"tax_rate"`
-	DiscountPercent   string `json:"discount_percent"`
-	DiscountAmount    string `json:"discount_amount"`
-	LineSubtotal      string `json:"line_subtotal"`
-	TaxAmount         string `json:"tax_amount"`
-	LineTotal         string `json:"line_total"`
-	DeliveredQuantity string `json:"delivered_quantity"`
+	ID                string  `json:"id"`
+	ProductID         *string `json:"product_id,omitempty"`
+	VariantID         *string `json:"variant_id,omitempty"`
+	VariantCode       *string `json:"variant_code,omitempty"`
+	Size              *string `json:"size,omitempty"`
+	Color             *string `json:"color,omitempty"`
+	Description       string  `json:"description"`
+	Quantity          string  `json:"quantity"`
+	Unit              string  `json:"unit"`
+	UnitRate          string  `json:"unit_rate"`
+	TaxRate           string  `json:"tax_rate"`
+	DiscountPercent   string  `json:"discount_percent"`
+	DiscountAmount    string  `json:"discount_amount"`
+	LineSubtotal      string  `json:"line_subtotal"`
+	TaxAmount         string  `json:"tax_amount"`
+	LineTotal         string  `json:"line_total"`
+	DeliveredQuantity string  `json:"delivered_quantity"`
 }
 
 type salesOrder struct {
@@ -118,7 +123,8 @@ func scanOrder(row rowScanner) (salesOrder, error) {
 
 func (a *API) loadOrderLines(ctx context.Context, tenantID, orderID string) ([]orderLine, error) {
 	rows, err := a.pool.Query(ctx, `
-		SELECT ol.id, ol.description, ol.quantity::text, ol.unit, ol.unit_rate::text, ol.tax_rate::text,
+		SELECT ol.id, ol.product_id::text, ol.variant_id::text, ol.variant_code, ol.size, ol.color,
+		       ol.description, ol.quantity::text, ol.unit, ol.unit_rate::text, ol.tax_rate::text,
 		       ol.discount_percent::text, ol.discount_amount::text,
 		       ol.line_subtotal::text, ol.tax_amount::text, ol.line_total::text,
 		       COALESCE((
@@ -137,7 +143,8 @@ func (a *API) loadOrderLines(ctx context.Context, tenantID, orderID string) ([]o
 	var lines []orderLine
 	for rows.Next() {
 		var l orderLine
-		if err := rows.Scan(&l.ID, &l.Description, &l.Quantity, &l.Unit, &l.UnitRate, &l.TaxRate,
+		if err := rows.Scan(&l.ID, &l.ProductID, &l.VariantID, &l.VariantCode, &l.Size, &l.Color,
+			&l.Description, &l.Quantity, &l.Unit, &l.UnitRate, &l.TaxRate,
 			&l.DiscountPercent, &l.DiscountAmount,
 			&l.LineSubtotal, &l.TaxAmount, &l.LineTotal, &l.DeliveredQuantity); err != nil {
 			return nil, err
@@ -158,6 +165,11 @@ func (a *API) loadOrder(ctx context.Context, tenantID, id string) (salesOrder, e
 }
 
 type orderLineInput struct {
+	ProductID       string `json:"product_id"`
+	VariantID       string `json:"variant_id"`
+	VariantCode     string `json:"variant_code"`
+	Size            string `json:"size"`
+	Color           string `json:"color"`
 	Description     string `json:"description"`
 	Quantity        string `json:"quantity"`
 	Unit            string `json:"unit"`
@@ -323,9 +335,19 @@ func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identi
 	lines := make([]computedLine, 0, len(req.Lines))
 	pricingLines := make([]pricingLine, 0, len(req.Lines))
 	for _, in := range req.Lines {
+		snapshot, err := resolveVariantFields(r.Context(), a.pool, tenantID, in.ProductID, in.VariantID, in.Size, in.Color)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		in.ProductID, in.VariantID, in.VariantCode = snapshot.ProductID, snapshot.VariantID, snapshot.VariantCode
+		in.Size, in.Color = snapshot.Size, snapshot.Color
 		in.Description = strings.TrimSpace(in.Description)
+		if in.Description == "" {
+			in.Description = snapshot.Description
+		}
 		if in.Description == "" || len(in.Description) > 500 {
-			a.fail(w, r, invalid("lines", "INVALID", "Each line needs a description of 500 characters or fewer."))
+			a.fail(w, r, invalid("lines", "INVALID", "Each line needs a description or a selected product/variant."))
 			return
 		}
 		if in.Unit == "" {
@@ -498,10 +520,13 @@ func (a *API) handleCreateOrder(w http.ResponseWriter, r *http.Request, p identi
 		for i, l := range lines {
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO sales_order_lines
-					(tenant_id, order_id, description, quantity, unit, unit_rate, tax_rate,
+					(tenant_id, order_id, product_id, variant_id, variant_code, size, color,
+					 description, quantity, unit, unit_rate, tax_rate,
 					 discount_percent, discount_amount, line_subtotal, tax_amount, line_total, sort_order)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-				tenantID, orderID, l.input.Description, l.qty.String(), l.input.Unit,
+				VALUES ($1,$2,NULLIF($3,'')::uuid,NULLIF($4,'')::uuid,NULLIF($5,''),
+				        NULLIF($6,''),NULLIF($7,''),$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+				tenantID, orderID, l.input.ProductID, l.input.VariantID, l.input.VariantCode,
+				l.input.Size, l.input.Color, l.input.Description, l.qty.String(), l.input.Unit,
 				l.rate.String(), l.taxRate.String(), l.discountPct.StringFixed(4),
 				l.discount.StringFixed(4), l.gross.StringFixed(4),
 				l.tax.StringFixed(4), l.total.StringFixed(4), i,
@@ -717,44 +742,24 @@ func (a *API) handleCancelOrder(w http.ResponseWriter, r *http.Request, p identi
 		return
 	}
 	var req orderActionRequest
-	if err := decodeOptionalJSON(w, r, &req); err != nil {
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	reason, err := validateCancellationReason(req.Reason)
+	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
 	tenantID := p.ActiveTenant.ID
-	var current string
-	if err := a.pool.QueryRow(r.Context(), `
-		SELECT status FROM sales_orders WHERE tenant_id = $1 AND id = $2`, tenantID, id).Scan(&current); err != nil {
-		if err == pgx.ErrNoRows {
-			a.fail(w, r, errNotFound)
-			return
-		}
-		a.fail(w, r, err)
-		return
-	}
-	if current == "delivered" || current == "closed" || current == "cancelled" {
-		a.fail(w, r, invalid("status", "INVALID_TRANSITION", "This order cannot be cancelled in its current state."))
-		return
-	}
-	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(r.Context(), `
-			UPDATE sales_orders SET status = 'cancelled', version = version + 1, updated_by = $3
-			WHERE tenant_id = $1 AND id = $2`, tenantID, id, p.User.ID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(r.Context(), `
-			INSERT INTO outbox_events (tenant_id, event_key, aggregate_type, aggregate_id, payload)
-			VALUES ($1, 'order.cancelled', 'sales_order', $2, $3)`,
-			tenantID, id, map[string]any{"order_id": id, "reason": req.Reason}); err != nil {
-			return err
-		}
-		return audit.Record(r.Context(), tx, audit.Entry{
-			TenantID: &tenantID, ActorUserID: &p.User.ID,
-			Action: "order.cancelled", EntityType: "sales_order", EntityID: &id,
-			Before: map[string]any{"status": current}, After: map[string]any{"status": "cancelled"},
-			Reason: req.Reason, CorrelationID: correlationID(r.Context()),
-		})
+	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		_, _, err := cancelOrderTx(r.Context(), tx, tenantID, p.User.ID, id, reason, correlationID(r.Context()))
+		return err
 	})
+	if err == pgx.ErrNoRows {
+		a.fail(w, r, errNotFound)
+		return
+	}
 	if err != nil {
 		a.fail(w, r, err)
 		return

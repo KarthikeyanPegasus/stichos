@@ -185,37 +185,53 @@ type workOrderStage struct {
 	AssignedWorkerName *string `json:"assigned_worker_name,omitempty"`
 }
 
+type variantBreakdownLine struct {
+	ProductID   string `json:"product_id,omitempty"`
+	VariantID   string `json:"variant_id,omitempty"`
+	VariantCode string `json:"variant_code,omitempty"`
+	Size        string `json:"size,omitempty"`
+	Color       string `json:"color,omitempty"`
+	Description string `json:"description"`
+	Quantity    string `json:"quantity"`
+	Unit        string `json:"unit"`
+}
+
 type workOrder struct {
-	ID                string           `json:"id"`
-	WorkOrderNumber   string           `json:"work_order_number"`
-	SalesOrderID      *string          `json:"sales_order_id,omitempty"`
-	Description       string           `json:"description"`
-	ProductID         *string          `json:"product_id,omitempty"`
-	TargetQuantity    string           `json:"target_quantity"`
-	CompletedQuantity string           `json:"completed_quantity"`
-	RejectedQuantity  string           `json:"rejected_quantity"`
-	RouteID           *string          `json:"route_id,omitempty"`
-	PlannedStart      *string          `json:"planned_start,omitempty"`
-	PlannedEnd        *string          `json:"planned_end,omitempty"`
-	Status            string           `json:"status"`
-	Priority          string           `json:"priority"`
-	Notes             *string          `json:"notes,omitempty"`
-	Version           int              `json:"version"`
-	CreatedAt         time.Time        `json:"created_at"`
-	Stages            []workOrderStage `json:"stages,omitempty"`
+	ID                string                 `json:"id"`
+	WorkOrderNumber   string                 `json:"work_order_number"`
+	SalesOrderID      *string                `json:"sales_order_id,omitempty"`
+	Description       string                 `json:"description"`
+	ProductID         *string                `json:"product_id,omitempty"`
+	VariantID         *string                `json:"variant_id,omitempty"`
+	Size              *string                `json:"size,omitempty"`
+	Color             *string                `json:"color,omitempty"`
+	TargetQuantity    string                 `json:"target_quantity"`
+	CompletedQuantity string                 `json:"completed_quantity"`
+	RejectedQuantity  string                 `json:"rejected_quantity"`
+	RouteID           *string                `json:"route_id,omitempty"`
+	PlannedStart      *string                `json:"planned_start,omitempty"`
+	PlannedEnd        *string                `json:"planned_end,omitempty"`
+	Status            string                 `json:"status"`
+	Priority          string                 `json:"priority"`
+	Notes             *string                `json:"notes,omitempty"`
+	Version           int                    `json:"version"`
+	CreatedAt         time.Time              `json:"created_at"`
+	Stages            []workOrderStage       `json:"stages,omitempty"`
+	VariantBreakdown  []variantBreakdownLine `json:"variant_breakdown,omitempty"`
 }
 
 const workOrderSelect = `
-	SELECT id, work_order_number, sales_order_id, description, product_id, target_quantity::text,
-	       completed_quantity::text, rejected_quantity::text, route_id, planned_start::text,
-	       planned_end::text, status, priority, notes, version, created_at
+	SELECT id, work_order_number, sales_order_id, description, product_id, variant_id, size, color,
+	       target_quantity::text, completed_quantity::text, rejected_quantity::text, route_id,
+	       planned_start::text, planned_end::text, status, priority, notes, version, created_at
 	FROM work_orders`
 
 func scanWorkOrder(row rowScanner) (workOrder, error) {
 	var wo workOrder
 	err := row.Scan(&wo.ID, &wo.WorkOrderNumber, &wo.SalesOrderID, &wo.Description, &wo.ProductID,
-		&wo.TargetQuantity, &wo.CompletedQuantity, &wo.RejectedQuantity, &wo.RouteID,
-		&wo.PlannedStart, &wo.PlannedEnd, &wo.Status, &wo.Priority, &wo.Notes, &wo.Version, &wo.CreatedAt)
+		&wo.VariantID, &wo.Size, &wo.Color, &wo.TargetQuantity, &wo.CompletedQuantity,
+		&wo.RejectedQuantity, &wo.RouteID, &wo.PlannedStart, &wo.PlannedEnd, &wo.Status,
+		&wo.Priority, &wo.Notes, &wo.Version, &wo.CreatedAt)
 	return wo, err
 }
 
@@ -244,13 +260,46 @@ func (a *API) loadWorkOrder(ctx context.Context, tenantID, id string) (workOrder
 		}
 		wo.Stages = append(wo.Stages, s)
 	}
-	return wo, rows.Err()
+	if err := rows.Err(); err != nil {
+		return workOrder{}, err
+	}
+	rows.Close()
+	if wo.SalesOrderID != nil {
+		breakdownRows, err := a.pool.Query(ctx, `
+			SELECT COALESCE(product_id::text,''), COALESCE(variant_id::text,''), COALESCE(variant_code,''),
+			       COALESCE(size,''), COALESCE(color,''), description, sum(quantity)::text, unit
+			FROM sales_order_lines
+			WHERE tenant_id=$1 AND order_id=$2
+			GROUP BY product_id, variant_id, variant_code, size, color, description, unit
+			ORDER BY min(sort_order), description`, tenantID, *wo.SalesOrderID)
+		if err != nil {
+			return workOrder{}, err
+		}
+		for breakdownRows.Next() {
+			var line variantBreakdownLine
+			if err := breakdownRows.Scan(&line.ProductID, &line.VariantID, &line.VariantCode,
+				&line.Size, &line.Color, &line.Description, &line.Quantity, &line.Unit); err != nil {
+				breakdownRows.Close()
+				return workOrder{}, err
+			}
+			wo.VariantBreakdown = append(wo.VariantBreakdown, line)
+		}
+		if err := breakdownRows.Err(); err != nil {
+			breakdownRows.Close()
+			return workOrder{}, err
+		}
+		breakdownRows.Close()
+	}
+	return wo, nil
 }
 
 type workOrderCreateRequest struct {
 	SalesOrderID   string `json:"sales_order_id"`
 	Description    string `json:"description"`
 	ProductID      string `json:"product_id"`
+	VariantID      string `json:"variant_id"`
+	Size           string `json:"size"`
+	Color          string `json:"color"`
 	TargetQuantity string `json:"target_quantity"`
 	RouteID        string `json:"route_id"`
 	PlannedStart   string `json:"planned_start"`
@@ -288,6 +337,18 @@ func (a *API) handleCreateWorkOrder(w http.ResponseWriter, r *http.Request, p id
 		return
 	}
 	tenantID := p.ActiveTenant.ID
+	if strings.TrimSpace(req.SalesOrderID) != "" {
+		if _, err := uuid.Parse(req.SalesOrderID); err != nil {
+			a.fail(w, r, invalid("sales_order_id", "INVALID", "Select a valid sales order."))
+			return
+		}
+	}
+	variant, err := resolveVariantFields(r.Context(), a.pool, tenantID, req.ProductID, req.VariantID, req.Size, req.Color)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	req.ProductID, req.VariantID, req.Size, req.Color = variant.ProductID, variant.VariantID, variant.Size, variant.Color
 	if strings.TrimSpace(req.RouteID) == "" {
 		req.RouteID = a.tenantPreferenceString(r, tenantID, "production.default_route_id")
 	}
@@ -315,19 +376,34 @@ func (a *API) handleCreateWorkOrder(w http.ResponseWriter, r *http.Request, p id
 
 	var woID string
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		if req.SalesOrderID != "" {
+			var orderStatus string
+			if err := tx.QueryRow(r.Context(), `
+				SELECT status FROM sales_orders WHERE tenant_id=$1 AND id=$2 FOR KEY SHARE`,
+				tenantID, req.SalesOrderID).Scan(&orderStatus); err != nil {
+				if err == pgx.ErrNoRows {
+					return invalid("sales_order_id", "NOT_FOUND", "Sales order was not found.")
+				}
+				return err
+			}
+			if orderStatus == "cancelled" || orderStatus == "closed" {
+				return invalid("sales_order_id", "INVALID_STATE", "Work orders cannot be created for a cancelled or closed order.")
+			}
+		}
 		number, err := numbering.Next(r.Context(), tx, tenantID, "work_order", "WO-", 5)
 		if err != nil {
 			return err
 		}
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO work_orders
-				(tenant_id, work_order_number, sales_order_id, description, product_id, target_quantity,
-				 route_id, planned_start, planned_end, status, priority, notes, created_by)
-			VALUES ($1,$2,NULLIF($3,'')::uuid,$4,NULLIF($5,'')::uuid,$6,NULLIF($7,'')::uuid,
-			        $8,$9,'draft',$10,$11,$12)
+				(tenant_id, work_order_number, sales_order_id, description, product_id, variant_id, size, color,
+				 target_quantity, route_id, planned_start, planned_end, status, priority, notes, created_by)
+			VALUES ($1,$2,NULLIF($3,'')::uuid,$4,NULLIF($5,'')::uuid,NULLIF($6,'')::uuid,NULLIF($7,''),NULLIF($8,''),
+			        $9,NULLIF($10,'')::uuid,$11,$12,'draft',$13,$14,$15)
 			RETURNING id`,
-			tenantID, number, req.SalesOrderID, req.Description, req.ProductID, target.String(),
-			req.RouteID, plannedStart, plannedEnd, req.Priority, nullIfEmpty(req.Notes), p.User.ID).Scan(&woID); err != nil {
+			tenantID, number, req.SalesOrderID, req.Description, req.ProductID, req.VariantID,
+			req.Size, req.Color, target.String(), req.RouteID, plannedStart, plannedEnd,
+			req.Priority, nullIfEmpty(req.Notes), p.User.ID).Scan(&woID); err != nil {
 			return err
 		}
 		if req.RouteID != "" {
@@ -729,13 +805,26 @@ func insertProductionEntry(ctx context.Context, tx pgx.Tx, tenantID, userID stri
 	var entryID string
 	var target decimal.Decimal
 	var woStatus string
+	var productID, salesOrderID *string
 	if err := tx.QueryRow(ctx, `
-		SELECT target_quantity, status FROM work_orders WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
-		tenantID, v.req.WorkOrderID).Scan(&target, &woStatus); err != nil {
+		SELECT target_quantity, status, product_id::text, sales_order_id::text
+		FROM work_orders WHERE tenant_id=$1 AND id=$2 FOR UPDATE`,
+		tenantID, v.req.WorkOrderID).Scan(&target, &woStatus, &productID, &salesOrderID); err != nil {
 		return "", err
 	}
 	if woStatus == "cancelled" || woStatus == "closed" {
 		return "", invalid("work_order_id", "INVALID_STATE", "Production cannot be recorded against a cancelled or closed work order.")
+	}
+	if salesOrderID != nil {
+		var orderStatus string
+		if err := tx.QueryRow(ctx, `
+			SELECT status FROM sales_orders WHERE tenant_id=$1 AND id=$2 FOR KEY SHARE`,
+			tenantID, *salesOrderID).Scan(&orderStatus); err != nil {
+			return "", err
+		}
+		if orderStatus == "cancelled" || orderStatus == "closed" {
+			return "", invalid("work_order_id", "INVALID_STATE", "Production cannot be recorded for a cancelled or closed sales order.")
+		}
 	}
 	if v.req.WorkOrderStageID != "" {
 		var exists bool
@@ -773,6 +862,10 @@ func insertProductionEntry(ctx context.Context, tx pgx.Tx, tenantID, userID stri
 		tenantID, number, v.req.WorkOrderID, v.req.WorkOrderStageID, v.req.WorkerID, v.req.MachineID,
 		v.req.ShiftID, v.req.Unit, v.date, v.inputQty.String(), v.good.String(), v.reject.String(),
 		v.rework.String(), v.hours.String(), nullIfEmpty(v.req.Notes), userID).Scan(&entryID); err != nil {
+		return "", err
+	}
+	if err := consumeProductionMaterials(ctx, tx, tenantID, userID, entryID, v.req.WorkOrderID,
+		productID, v.good, v.date, correlationID(ctx)); err != nil {
 		return "", err
 	}
 	if v.req.WorkOrderStageID != "" {

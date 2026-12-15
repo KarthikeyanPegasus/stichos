@@ -40,6 +40,7 @@ export function Reports({ me }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const canAudit = me.permissions.includes("audit.view");
+  const advancedReports = me.features?.["module.advanced_reports"] !== false;
 
   useEffect(() => { void load(); }, [tab]);
 
@@ -89,16 +90,18 @@ export function Reports({ me }: Props) {
           <button className={tab === "stock" ? "active" : ""} onClick={() => setTab("stock")}>Stock valuation</button>
           <button className={tab === "gst" ? "active" : ""} onClick={() => setTab("gst")}>GST / GSTR-1</button>
           <button className={tab === "targets" ? "active" : ""} onClick={() => setTab("targets")}>Sales targets</button>
-          <button className={tab === "performance" ? "active" : ""} onClick={() => setTab("performance")}>Sales performance</button>
-          <button className={tab === "suppliers" ? "active" : ""} onClick={() => setTab("suppliers")}>Supplier scorecards</button>
-          <button className={tab === "quality" ? "active" : ""} onClick={() => setTab("quality")}>Data quality</button>
-          <button className={tab === "cashflow" ? "active" : ""} onClick={() => setTab("cashflow")}>Cash flow</button>
-          <button className={tab === "cohorts" ? "active" : ""} onClick={() => setTab("cohorts")}>Buyer cohorts</button>
-          <button className={tab === "fx" ? "active" : ""} onClick={() => setTab("fx")}>FX gain / loss</button>
-          <button className={tab === "anomalies" ? "active" : ""} onClick={() => setTab("anomalies")}>Anomalies</button>
-          <button className={tab === "builder" ? "active" : ""} onClick={() => setTab("builder")}>Report builder</button>
+          {advancedReports && <>
+            <button className={tab === "performance" ? "active" : ""} onClick={() => setTab("performance")}>Sales performance</button>
+            <button className={tab === "suppliers" ? "active" : ""} onClick={() => setTab("suppliers")}>Supplier scorecards</button>
+            <button className={tab === "quality" ? "active" : ""} onClick={() => setTab("quality")}>Data quality</button>
+            <button className={tab === "cashflow" ? "active" : ""} onClick={() => setTab("cashflow")}>Cash flow</button>
+            <button className={tab === "cohorts" ? "active" : ""} onClick={() => setTab("cohorts")}>Buyer cohorts</button>
+            <button className={tab === "fx" ? "active" : ""} onClick={() => setTab("fx")}>FX gain / loss</button>
+            <button className={tab === "anomalies" ? "active" : ""} onClick={() => setTab("anomalies")}>Anomalies</button>
+            <button className={tab === "builder" ? "active" : ""} onClick={() => setTab("builder")}>Report builder</button>
+            <button className={tab === "operations" ? "active" : ""} onClick={() => setTab("operations")}>Operations</button>
+          </>}
           <button className={tab === "accounting" ? "active" : ""} onClick={() => setTab("accounting")}>Accounting export</button>
-          <button className={tab === "operations" ? "active" : ""} onClick={() => setTab("operations")}>Operations</button>
           {canAudit && <button className={tab === "audit" ? "active" : ""} onClick={() => setTab("audit")}>Audit log</button>}
         </div>
         {(tab === "sales" || tab === "operations" || tab === "gst" || tab === "targets" || tab === "performance" || tab === "accounting" || tab === "suppliers" || tab === "cashflow" || tab === "fx" || tab === "anomalies") && (

@@ -384,6 +384,11 @@ export type DashboardSummary = {
 
 export type OrderLine = {
   id: string;
+  product_id?: string;
+  variant_id?: string;
+  variant_code?: string;
+  size?: string;
+  color?: string;
   description: string;
   quantity: string;
   unit: string;

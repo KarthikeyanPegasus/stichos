@@ -19,6 +19,11 @@ import (
 
 type invoiceLine struct {
 	ID              string  `json:"id"`
+	ProductID       *string `json:"product_id,omitempty"`
+	VariantID       *string `json:"variant_id,omitempty"`
+	VariantCode     *string `json:"variant_code,omitempty"`
+	Size            *string `json:"size,omitempty"`
+	Color           *string `json:"color,omitempty"`
 	Description     string  `json:"description"`
 	HSNCode         *string `json:"hsn_code,omitempty"`
 	Quantity        string  `json:"quantity"`
@@ -122,7 +127,8 @@ func scanInvoice(row rowScanner) (invoice, error) {
 
 func (a *API) loadInvoiceLines(ctx context.Context, tenantID, invoiceID string) ([]invoiceLine, error) {
 	rows, err := a.pool.Query(ctx, `
-		SELECT id, description, hsn_code, quantity::text, unit, unit_rate::text, tax_rate::text,
+		SELECT id, product_id::text, variant_id::text, variant_code, size, color,
+		       description, hsn_code, quantity::text, unit, unit_rate::text, tax_rate::text,
 		       discount_percent::text, discount_amount::text,
 		       taxable_amount::text, tax_amount::text, line_total::text
 		FROM sales_invoice_lines
@@ -135,7 +141,8 @@ func (a *API) loadInvoiceLines(ctx context.Context, tenantID, invoiceID string) 
 	var lines []invoiceLine
 	for rows.Next() {
 		var l invoiceLine
-		if err := rows.Scan(&l.ID, &l.Description, &l.HSNCode, &l.Quantity, &l.Unit,
+		if err := rows.Scan(&l.ID, &l.ProductID, &l.VariantID, &l.VariantCode, &l.Size, &l.Color,
+			&l.Description, &l.HSNCode, &l.Quantity, &l.Unit,
 			&l.UnitRate, &l.TaxRate, &l.DiscountPercent, &l.DiscountAmount,
 			&l.TaxableAmount, &l.TaxAmount, &l.LineTotal); err != nil {
 			return nil, err
@@ -156,6 +163,11 @@ func (a *API) loadInvoice(ctx context.Context, tenantID, id string) (invoice, er
 }
 
 type invoiceLineInput struct {
+	ProductID       string `json:"product_id"`
+	VariantID       string `json:"variant_id"`
+	VariantCode     string `json:"variant_code"`
+	Size            string `json:"size"`
+	Color           string `json:"color"`
 	Description     string `json:"description"`
 	HSNCode         string `json:"hsn_code"`
 	Quantity        string `json:"quantity"`
@@ -277,15 +289,19 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 			a.fail(w, r, invalid("order_id", "INVALID", "Order id is invalid."))
 			return
 		}
-		var orderCustomer string
+		var orderCustomer, orderStatus string
 		if err := a.pool.QueryRow(r.Context(), `
-			SELECT customer_id FROM sales_orders WHERE tenant_id = $1 AND id = $2`,
-			tenantID, req.OrderID).Scan(&orderCustomer); err != nil {
+			SELECT customer_id, status FROM sales_orders WHERE tenant_id = $1 AND id = $2`,
+			tenantID, req.OrderID).Scan(&orderCustomer, &orderStatus); err != nil {
 			if err == pgx.ErrNoRows {
 				a.fail(w, r, invalid("order_id", "NOT_FOUND", "Order was not found."))
 				return
 			}
 			a.fail(w, r, err)
+			return
+		}
+		if orderStatus == "cancelled" || orderStatus == "closed" {
+			a.fail(w, r, invalid("order_id", "INVALID_STATE", "Invoices cannot be created for a cancelled or closed order."))
 			return
 		}
 		if orderCustomer != req.CustomerID {
@@ -326,7 +342,9 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 		}
 		if len(req.Lines) == 0 {
 			rows, err := a.pool.Query(r.Context(), `
-				SELECT description, quantity::text, unit, unit_rate::text, tax_rate::text, discount_percent::text
+				SELECT COALESCE(product_id::text,''), COALESCE(variant_id::text,''), COALESCE(variant_code,''),
+				       COALESCE(size,''), COALESCE(color,''), description, quantity::text, unit,
+				       unit_rate::text, tax_rate::text, discount_percent::text
 				FROM sales_order_lines WHERE tenant_id = $1 AND order_id = $2 ORDER BY sort_order`,
 				tenantID, req.OrderID)
 			if err != nil {
@@ -336,7 +354,8 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 			defer rows.Close()
 			for rows.Next() {
 				var in invoiceLineInput
-				if err := rows.Scan(&in.Description, &in.Quantity, &in.Unit, &in.UnitRate, &in.TaxRate, &in.DiscountPercent); err != nil {
+				if err := rows.Scan(&in.ProductID, &in.VariantID, &in.VariantCode, &in.Size, &in.Color,
+					&in.Description, &in.Quantity, &in.Unit, &in.UnitRate, &in.TaxRate, &in.DiscountPercent); err != nil {
 					a.fail(w, r, err)
 					return
 				}
@@ -368,8 +387,20 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 	var lines []computedLine
 	var pricingLines []pricingLine
 	for _, in := range req.Lines {
+		snapshot, err := resolveVariantFields(r.Context(), a.pool, tenantID, in.ProductID, in.VariantID, in.Size, in.Color)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		if snapshot.ProductID != "" || snapshot.VariantID != "" {
+			in.ProductID, in.VariantID, in.VariantCode = snapshot.ProductID, snapshot.VariantID, snapshot.VariantCode
+			in.Size, in.Color = snapshot.Size, snapshot.Color
+		}
 		in.Description = strings.TrimSpace(in.Description)
 		in.HSNCode = strings.TrimSpace(in.HSNCode)
+		if in.Description == "" && snapshot.Description != "" {
+			in.Description = snapshot.Description
+		}
 		if in.Description == "" || len(in.Description) > 500 || len(in.HSNCode) > 20 {
 			a.fail(w, r, invalid("lines", "INVALID", "Line descriptions must be 500 characters and HSN codes 20 characters or fewer."))
 			return
@@ -501,6 +532,17 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 	}
 	var invoiceID, invoiceNumber string
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		if req.OrderID != "" {
+			var orderStatus string
+			if err := tx.QueryRow(r.Context(), `
+				SELECT status FROM sales_orders WHERE tenant_id=$1 AND id=$2 FOR KEY SHARE`,
+				tenantID, req.OrderID).Scan(&orderStatus); err != nil {
+				return err
+			}
+			if orderStatus == "cancelled" || orderStatus == "closed" {
+				return invalid("order_id", "INVALID_STATE", "Invoices cannot be created for a cancelled or closed order.")
+			}
+		}
 		number, err := numbering.Next(r.Context(), tx, tenantID, "invoice", "INV-", 5)
 		if err != nil {
 			return err
@@ -534,10 +576,13 @@ func (a *API) handleCreateInvoice(w http.ResponseWriter, r *http.Request, p iden
 		for i, l := range lines {
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO sales_invoice_lines
-					(tenant_id, invoice_id, description, hsn_code, quantity, unit, unit_rate, tax_rate,
+					(tenant_id, invoice_id, product_id, variant_id, variant_code, size, color,
+					 description, hsn_code, quantity, unit, unit_rate, tax_rate,
 					 discount_percent, discount_amount, taxable_amount, tax_amount, line_total, sort_order)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-				tenantID, invoiceID, l.input.Description, nullIfEmpty(l.input.HSNCode), l.qty.String(),
+				VALUES ($1,$2,NULLIF($3,'')::uuid,NULLIF($4,'')::uuid,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),
+				        $8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+				tenantID, invoiceID, l.input.ProductID, l.input.VariantID, l.input.VariantCode,
+				l.input.Size, l.input.Color, l.input.Description, nullIfEmpty(l.input.HSNCode), l.qty.String(),
 				l.input.Unit, l.rate.String(), l.taxRate.String(), l.discountPct.StringFixed(4),
 				l.discount.StringFixed(4), l.taxable.StringFixed(4),
 				l.tax.StringFixed(4), l.total.StringFixed(4), i,
@@ -665,13 +710,25 @@ func (a *API) handleIssueInvoice(w http.ResponseWriter, r *http.Request, p ident
 	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		var status string
 		var grandTotal decimal.Decimal
+		var orderID *string
 		if err := tx.QueryRow(r.Context(), `
-			SELECT status, grand_total FROM sales_invoices
-			WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, id).Scan(&status, &grandTotal); err != nil {
+			SELECT status, grand_total, order_id::text FROM sales_invoices
+			WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, id).Scan(&status, &grandTotal, &orderID); err != nil {
 			return err
 		}
 		if status != "draft" {
 			return invalid("status", "INVALID_TRANSITION", "Only draft invoices can be issued.")
+		}
+		if orderID != nil {
+			var orderStatus string
+			if err := tx.QueryRow(r.Context(), `
+				SELECT status FROM sales_orders WHERE tenant_id=$1 AND id=$2 FOR KEY SHARE`,
+				tenantID, *orderID).Scan(&orderStatus); err != nil {
+				return err
+			}
+			if orderStatus == "cancelled" || orderStatus == "closed" {
+				return invalid("order_id", "INVALID_STATE", "Invoices linked to a cancelled or closed order cannot be issued.")
+			}
 		}
 		if grandTotal.LessThanOrEqual(decimal.Zero) {
 			return invalid("total", "INVALID", "An invoice must have a positive total before it can be issued.")
@@ -964,10 +1021,13 @@ func (a *API) handleCreateReceipt(w http.ResponseWriter, r *http.Request, p iden
 		for _, al := range allocations {
 			var status string
 			var grandTotal, creditTotal, debitTotal, amountPaid decimal.Decimal
+			var orderStatus *string
 			if err := tx.QueryRow(r.Context(), `
-				SELECT status, grand_total, credit_total, debit_total, amount_paid FROM sales_invoices
-				WHERE tenant_id = $1 AND id = $2 AND customer_id = $3 FOR UPDATE`,
-				tenantID, al.invoiceID, req.CustomerID).Scan(&status, &grandTotal, &creditTotal, &debitTotal, &amountPaid); err != nil {
+				SELECT i.status, i.grand_total, i.credit_total, i.debit_total, i.amount_paid, o.status
+				FROM sales_invoices i
+				LEFT JOIN sales_orders o ON o.tenant_id=i.tenant_id AND o.id=i.order_id
+				WHERE i.tenant_id = $1 AND i.id = $2 AND i.customer_id = $3 FOR UPDATE OF i`,
+				tenantID, al.invoiceID, req.CustomerID).Scan(&status, &grandTotal, &creditTotal, &debitTotal, &amountPaid, &orderStatus); err != nil {
 				if err == pgx.ErrNoRows {
 					return invalid("allocations", "NOT_FOUND", "An invoice was not found for this customer.")
 				}
@@ -975,6 +1035,9 @@ func (a *API) handleCreateReceipt(w http.ResponseWriter, r *http.Request, p iden
 			}
 			if status != "issued" && status != "partially_paid" {
 				return invalid("allocations", "INVALID_STATE", "Only issued or partially paid invoices can receive payments.")
+			}
+			if orderStatus != nil && (*orderStatus == "cancelled" || *orderStatus == "closed") {
+				return invalid("allocations", "INVALID_STATE", "Invoices linked to a cancelled or closed order cannot receive payments. Issue a credit note or void the invoice first.")
 			}
 			outstanding := grandTotal.Add(debitTotal).Sub(creditTotal).Sub(amountPaid)
 			if al.amount.GreaterThan(outstanding) {

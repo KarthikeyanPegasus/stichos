@@ -10,6 +10,10 @@ import (
 
 func TestSubscriptionsAndInvitations(t *testing.T) {
 	env := newTestEnv(t, nil, nil)
+	if _, err := env.pool.Exec(t.Context(), `
+		UPDATE platform_signup_defaults SET default_plan_code='starter', trial_days=14 WHERE singleton`); err != nil {
+		t.Fatalf("seed starter defaults: %v", err)
+	}
 	registered := env.register(t, "admin@sewio.test", "SuperSecret123", "Admin Owner", "Admin Works")
 	token := registered.Data.SessionToken
 

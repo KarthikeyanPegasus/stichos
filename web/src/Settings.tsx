@@ -115,6 +115,7 @@ export function Settings({ me, onNavigate, initialSection, onSectionHandled }: P
   const featureEnabled = (key: string) => me.features?.[key] !== false;
   const visibleSections = settingsSections.filter((item) => {
     if (item.key === "support") return canSupport;
+    if (item.key === "workforce") return featureEnabled("module.workforce");
     if (item.key === "storefront") return featureEnabled("module.storefront");
     if (item.key === "integrations") return featureEnabled("module.integrations");
     if (item.key === "mcp") return featureEnabled("module.api");
@@ -128,19 +129,20 @@ export function Settings({ me, onNavigate, initialSection, onSectionHandled }: P
 
   async function load() {
     try {
+      const workforceEnabled = featureEnabled("module.workforce");
       const [business, locs, subRes, planRes, invoiceRes, inviteRes, scheduleRes, memberRes, roleRes, permissionRes, prefRes, numberingRes, shiftRes] = await Promise.all([
         api.businessProfile(), api.locations(),
         adminApi.subscription().catch(() => null),
         adminApi.plans().catch(() => null),
         adminApi.subscriptionInvoices().catch(() => null),
-        adminApi.invitations().catch(() => null),
+        canManage ? adminApi.invitations().catch(() => null) : Promise.resolve(null),
         scheduledExportApi.list().catch(() => null),
         adminApi.members().catch(() => null),
         adminApi.roles().catch(() => null),
         adminApi.permissions().catch(() => null),
         configApi.preferences().catch(() => null),
         configApi.numbering().catch(() => null),
-        configApi.shifts().catch(() => null),
+        workforceEnabled ? configApi.shifts().catch(() => null) : Promise.resolve(null),
       ]);
       setProfile(business.data);
       setLocations(locs.data);
@@ -808,7 +810,7 @@ export function Settings({ me, onNavigate, initialSection, onSectionHandled }: P
       </section>
       )}
 
-      {section === "workforce" && <WorkforceSettings me={me} />}
+      {section === "workforce" && featureEnabled("module.workforce") && <WorkforceSettings me={me} />}
 
       {section === "integrations" && <IntegrationsSettings me={me} />}
       {section === "storefront" && <><StorefrontSettings me={me} /><TenantDomainSettings me={me} /></>}

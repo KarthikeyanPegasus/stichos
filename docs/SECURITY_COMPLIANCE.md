@@ -106,6 +106,16 @@
 7. **Patched dependencies**: Excelize and go-redis were upgraded to releases
    fixing reachable workbook denial-of-service flaws and a Redis advisory;
    `golang.org/x/net` was upgraded to address module advisories.
+8. **Static-host security headers**: Cloudflare Pages publishes CSP, HSTS,
+   `X-Frame-Options: DENY`, `frame-ancestors 'none'`, Referrer-Policy,
+   Permissions-Policy and cross-origin policies from tracked `_headers`; the
+   theme bootstrap is an external script so the CSP forbids inline scripts.
+9. **Operations hardening**: `/metrics` rejects public proxied requests and
+   accepts an explicit `METRICS_TOKEN`, platform-admin Bearer tokens, or direct
+   loopback scrapes. Worker roles no longer receive broad `orders.view` access.
+10. **Release gates**: the full PostgreSQL-backed Go suite is green on a fresh
+    database, premium module/report routes return `402 FEATURE_DISABLED` on
+    Starter, and CI runs the frontend build and static checks.
 8. **Uploads excluded from source control** (`server/uploads/`) to avoid PII
    leaking through commits.
 9. **Documented PII inventory and control mapping** (this file).

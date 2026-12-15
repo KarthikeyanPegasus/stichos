@@ -21,6 +21,7 @@ type featureRule struct {
 
 var featureRules = []featureRule{
 	// Procurement and materials planning (Growth+).
+	{prefix: "/api/v1/procurement", feature: "module.procurement"},
 	{prefix: "/api/v1/purchase-requisitions", feature: "module.procurement"},
 	{prefix: "/api/v1/purchase-orders", feature: "module.procurement"},
 	{prefix: "/api/v1/purchase-returns", feature: "module.procurement"},
@@ -32,6 +33,26 @@ var featureRules = []featureRule{
 	{prefix: "/api/v1/suppliers", feature: "module.procurement"},
 	{prefix: "/api/v1/boms", feature: "module.procurement"},
 	{prefix: "/api/v1/landed-costs", feature: "module.procurement"},
+
+	// Planning, capacity and advanced analytics (Growth+).
+	{prefix: "/api/v1/planning", feature: "module.planning"},
+	{prefix: "/api/v1/production/capacity", feature: "module.planning"},
+	{prefix: "/api/v1/custom-reports", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/profitability", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/anomalies", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/buyer-cohorts", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/sales-performance", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/cash-flow", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/fx-gain-loss", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/plan-actual", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/production-at-risk", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/landed-cost", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/material-consumption", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/labour", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/shortage", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/machine-utilisation", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/supplier-scorecards", feature: "module.advanced_reports"},
+	{prefix: "/api/v1/reports/data-quality", feature: "module.advanced_reports"},
 
 	// Workforce, attendance and payroll (Growth+).
 	{prefix: "/api/v1/workers", feature: "module.workforce"},

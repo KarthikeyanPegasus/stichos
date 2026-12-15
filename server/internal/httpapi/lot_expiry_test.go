@@ -26,8 +26,11 @@ func TestLotExpiryAlertsAndFEFOIssue(t *testing.T) {
 		tenantID).Scan(&locationID); err != nil {
 		t.Fatal(err)
 	}
-	today := time.Now()
-	date := func(days int) string { return today.AddDate(0, 0, days).Format("2006-01-02") }
+	var dbToday time.Time
+	if err := env.pool.QueryRow(ctx, `SELECT CURRENT_DATE`).Scan(&dbToday); err != nil {
+		t.Fatal(err)
+	}
+	date := func(days int) string { return dbToday.AddDate(0, 0, days).Format("2006-01-02") }
 
 	resp, body := env.do(t, http.MethodPost, "/api/v1/lots", token, map[string]any{
 		"material_id": materialID, "lot_number": "LOT-EARLY", "received_date": date(-10),

@@ -186,15 +186,11 @@ func (a *API) handleDecideOrderChangeRequest(w http.ResponseWriter, r *http.Requ
 			return err
 		}
 		if req.Status == "approved" && requestType == "cancel" {
-			if _, err := tx.Exec(r.Context(), `
-				UPDATE sales_orders SET status='cancelled', version=version+1
-				WHERE tenant_id=$1 AND id=$2`, tenantID, orderID); err != nil {
-				return err
+			reason := strings.TrimSpace(req.Response)
+			if len([]rune(reason)) < 3 {
+				reason = "Buyer cancellation request approved"
 			}
-			if _, err := tx.Exec(r.Context(), `
-				INSERT INTO outbox_events (tenant_id, event_key, aggregate_type, aggregate_id, payload)
-				VALUES ($1,'order.cancelled','sales_order',$2,$3)`,
-				tenantID, orderID, map[string]any{"order_id": orderID, "source": "buyer_change_request"}); err != nil {
+			if _, _, err := cancelOrderTx(r.Context(), tx, tenantID, p.User.ID, orderID, reason, correlationID(r.Context())); err != nil {
 				return err
 			}
 		}

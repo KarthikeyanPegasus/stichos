@@ -54,7 +54,7 @@ func New(cfg config.Config, limiter ratelimit.Limiter, pool *pgxpool.Pool, id *i
 	// Infrastructure
 	mux.HandleFunc("GET /health/live", a.healthLive)
 	mux.HandleFunc("GET /health/ready", a.healthReady)
-	mux.Handle("GET /metrics", a.metrics)
+	mux.Handle("GET /metrics", a.metricsAuth(http.HandlerFunc(a.metrics.ServeHTTP)))
 
 	// Authentication
 	mux.HandleFunc("POST /api/v1/auth/register", a.rateLimited(a.handleRegister))

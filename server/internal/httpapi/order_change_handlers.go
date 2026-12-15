@@ -16,6 +16,11 @@ import (
 )
 
 type orderChangeLine struct {
+	ProductID       string `json:"product_id"`
+	VariantID       string `json:"variant_id"`
+	VariantCode     string `json:"variant_code"`
+	Size            string `json:"size"`
+	Color           string `json:"color"`
 	Description     string `json:"description"`
 	Quantity        string `json:"quantity"`
 	Unit            string `json:"unit"`
@@ -101,7 +106,9 @@ func (a *API) handleReviseOrder(w http.ResponseWriter, r *http.Request, p identi
 	if len(req.Lines) == 0 {
 		req.Lines = make([]orderChangeLine, len(before.Lines))
 		for i, line := range before.Lines {
-			req.Lines[i] = orderChangeLine{Description: line.Description, Quantity: line.Quantity,
+			req.Lines[i] = orderChangeLine{ProductID: optionalString(line.ProductID), VariantID: optionalString(line.VariantID),
+				VariantCode: optionalString(line.VariantCode), Size: optionalString(line.Size), Color: optionalString(line.Color),
+				Description: line.Description, Quantity: line.Quantity,
 				Unit: line.Unit, UnitRate: line.UnitRate, TaxRate: line.TaxRate,
 				DiscountPercent: line.DiscountPercent}
 		}
@@ -125,11 +132,22 @@ func (a *API) handleReviseOrder(w http.ResponseWriter, r *http.Request, p identi
 	var lines []computed
 	var pricingLines []pricingLine
 	for _, in := range req.Lines {
-		description := strings.TrimSpace(in.Description)
-		if description == "" {
-			a.fail(w, r, invalid("description", "REQUIRED", "Each line needs a description."))
+		snapshot, err := resolveVariantFields(r.Context(), a.pool, tenantID, in.ProductID, in.VariantID, in.Size, in.Color)
+		if err != nil {
+			a.fail(w, r, err)
 			return
 		}
+		in.ProductID, in.VariantID, in.VariantCode = snapshot.ProductID, snapshot.VariantID, snapshot.VariantCode
+		in.Size, in.Color = snapshot.Size, snapshot.Color
+		description := strings.TrimSpace(in.Description)
+		if description == "" {
+			description = snapshot.Description
+		}
+		if description == "" {
+			a.fail(w, r, invalid("description", "REQUIRED", "Each line needs a description or a selected product/variant."))
+			return
+		}
+		in.Description = description
 		qty, err := parseDecimal(in.Quantity, "quantity", decimal.Zero, decimal.NewFromInt(1_000_000_000), false)
 		if err != nil {
 			a.fail(w, r, err)
@@ -236,10 +254,13 @@ func (a *API) handleReviseOrder(w http.ResponseWriter, r *http.Request, p identi
 		for i, line := range lines {
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO sales_order_lines
-					(tenant_id, order_id, description, quantity, unit, unit_rate, tax_rate,
+					(tenant_id, order_id, product_id, variant_id, variant_code, size, color,
+					 description, quantity, unit, unit_rate, tax_rate,
 					 discount_percent, discount_amount, line_subtotal, tax_amount, line_total, sort_order)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-				tenantID, id, line.line.Description, line.qty.String(), line.line.Unit,
+				VALUES ($1,$2,NULLIF($3,'')::uuid,NULLIF($4,'')::uuid,NULLIF($5,''),NULLIF($6,''),NULLIF($7,''),
+				        $8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+				tenantID, id, line.line.ProductID, line.line.VariantID, line.line.VariantCode,
+				line.line.Size, line.line.Color, line.line.Description, line.qty.String(), line.line.Unit,
 				line.rate.StringFixed(4), line.tax.String(), line.discountPct.StringFixed(4),
 				line.discount.StringFixed(4), line.gross.StringFixed(4),
 				line.taxAmt.StringFixed(4), line.total.StringFixed(4), i); err != nil {

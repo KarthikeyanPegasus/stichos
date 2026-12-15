@@ -993,7 +993,7 @@ var roleTemplates = []roleTemplate{
 		"dashboard.view", "notifications.*",
 	}},
 	{"worker", "Worker / Operator", "Assigned work and production reporting", []string{
-		"production.view", "production.create", "production.edit", "orders.view",
+		"production.view", "production.create", "production.edit",
 		"dashboard.view", "notifications.view",
 	}},
 }

@@ -51,6 +51,7 @@ type Config struct {
 	PlatformGSTStateCode     string
 	AlertWebhookURL          string
 	AlertWebhookSecret       string
+	MetricsToken             string
 	RazorpayKeyID            string
 	RazorpayKeySecret        string
 
@@ -201,6 +202,7 @@ func Load() (Config, error) {
 		PlatformGSTStateCode:     getenv("PLATFORM_GST_STATE_CODE", "33"),
 		AlertWebhookURL:          os.Getenv("ALERT_WEBHOOK_URL"),
 		AlertWebhookSecret:       os.Getenv("ALERT_WEBHOOK_SECRET"),
+		MetricsToken:             strings.TrimSpace(os.Getenv("METRICS_TOKEN")),
 		RazorpayKeyID:            strings.TrimSpace(os.Getenv("RAZORPAY_KEY_ID")),
 		RazorpayKeySecret:        strings.TrimSpace(os.Getenv("RAZORPAY_KEY_SECRET")),
 		GoogleClientID:           os.Getenv("GOOGLE_CLIENT_ID"),

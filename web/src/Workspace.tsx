@@ -525,6 +525,7 @@ export function Workspace({ me, onLogout }: Props) {
 
       <div className="app-main">
         <main className="content" id="main-content" tabIndex={-1}>
+          <h1 className="sr-only">{t(`nav.${page}`)}</h1>
           {me.impersonating && (
             <div className="alert alert-warning impersonation-banner" role="status">
               <span>

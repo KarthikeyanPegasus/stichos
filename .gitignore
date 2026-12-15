@@ -27,3 +27,6 @@ web/.vite-pid
 *.log
 tmp/
 server/uploads/
+
+# Cloudflare Wrangler local state
+.wrangler/

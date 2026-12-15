@@ -299,7 +299,7 @@ func (a *API) handlePackingListPDF(w http.ResponseWriter, r *http.Request, p ide
 	widths := []float64{8, 122, 30, 30}
 	pdfTableHeader(pdf, []string{"#", "Item", "Quantity", "Unit"}, widths)
 	for i, line := range d.Lines {
-		values := []string{fmt.Sprintf("%d", i+1), line.Description, line.Quantity, ""}
+		values := []string{fmt.Sprintf("%d", i+1), deliveryLineDisplay(line), line.Quantity, ""}
 		for j, value := range values {
 			align := "L"
 			if j == 2 {

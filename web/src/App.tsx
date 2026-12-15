@@ -58,12 +58,13 @@ function currentRoute(): Route {
     return { mode: "unknown" };
   }
 
-  if (site === "www") return { mode: "landing" };
+  if (site === "www") return path === "/" ? { mode: "landing" } : { mode: "unknown" };
   if (site === "order") {
     if (path === "/") return { mode: "portal" };
-    return { mode: "storefront", slug: first.split("/")[0] };
+    if (first && !first.includes("/")) return { mode: "storefront", slug: first };
+    return { mode: "unknown" };
   }
-  if (site === "superadmin") return { mode: "superadmin" };
+  if (site === "superadmin") return path === "/" ? { mode: "superadmin" } : { mode: "unknown" };
   if (site === "auth") {
     if (path === "/") return { mode: "auth" };
     if (first && !first.includes("/")) return { mode: "auth", slug: first };

@@ -1,5 +1,5 @@
-const VERSION = "sewio-v1";
-const APP_SHELL = ["/", "/index.html", "/offline.html", "/manifest.webmanifest", "/favicon.png", "/pwa-192.png", "/pwa-512.png"];
+const VERSION = "sewio-v2";
+const APP_SHELL = ["/", "/index.html", "/offline.html", "/manifest.webmanifest", "/favicon.png", "/pwa-192.png", "/pwa-512.png", "/theme-init.js"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(VERSION).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting()));

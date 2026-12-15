@@ -17,10 +17,28 @@ import (
 )
 
 type deliveryLine struct {
-	ID          string `json:"id"`
-	OrderLineID string `json:"order_line_id"`
-	Description string `json:"description"`
-	Quantity    string `json:"quantity"`
+	ID          string  `json:"id"`
+	OrderLineID string  `json:"order_line_id"`
+	VariantID   *string `json:"variant_id,omitempty"`
+	VariantCode *string `json:"variant_code,omitempty"`
+	Size        *string `json:"size,omitempty"`
+	Color       *string `json:"color,omitempty"`
+	Description string  `json:"description"`
+	Quantity    string  `json:"quantity"`
+}
+
+func deliveryLineDisplay(l deliveryLine) string {
+	text := l.Description
+	for _, attr := range []*string{l.VariantCode, l.Size, l.Color} {
+		if attr == nil {
+			continue
+		}
+		value := strings.TrimSpace(*attr)
+		if value != "" && !strings.Contains(text, value) {
+			text += " · " + value
+		}
+	}
+	return text
 }
 
 type delivery struct {
@@ -78,7 +96,8 @@ func (a *API) loadDelivery(ctx context.Context, tenantID, id string) (delivery, 
 		return delivery{}, err
 	}
 	rows, err := a.pool.Query(ctx, `
-		SELECT dl.id, dl.order_line_id, ol.description, dl.quantity::text
+		SELECT dl.id, dl.order_line_id, ol.variant_id::text, ol.variant_code, ol.size, ol.color,
+		       ol.description, dl.quantity::text
 		FROM delivery_lines dl
 		JOIN sales_order_lines ol ON ol.tenant_id = dl.tenant_id AND ol.id = dl.order_line_id
 		WHERE dl.tenant_id = $1 AND dl.delivery_id = $2
@@ -89,7 +108,8 @@ func (a *API) loadDelivery(ctx context.Context, tenantID, id string) (delivery, 
 	defer rows.Close()
 	for rows.Next() {
 		var l deliveryLine
-		if err := rows.Scan(&l.ID, &l.OrderLineID, &l.Description, &l.Quantity); err != nil {
+		if err := rows.Scan(&l.ID, &l.OrderLineID, &l.VariantID, &l.VariantCode, &l.Size, &l.Color,
+			&l.Description, &l.Quantity); err != nil {
 			return delivery{}, err
 		}
 		d.Lines = append(d.Lines, l)
