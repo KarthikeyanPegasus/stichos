@@ -10,7 +10,7 @@ Baseline production branch: `main` / `origin/main` at `e47cf35` (notification sy
 |---|---|---|---|
 | Phase 1 — Notification RBAC & retention stabilization | `stabilization/phase1` @ `6fcbb74` | `0130_notification_admin_permissions.sql` (after `0129`) | `docs/PHASE1_STABILIZATION.md` |
 | Phase 2 — CRM engagement, coupons & provider delivery | `stabilization/phase2-3` @ `f062f28`, report `36723da` | `0128_crm_engagement_coupons.sql` (order-compatible after `0130`) | `docs/PHASE2_CRM_ENGAGEMENT.md` |
-| Phase 3 — Reliability, unified limits & observability | `stabilization/phase2-3` @ phase3 commit | `0131_delivery_reliability_observability.sql` (after `0128`–`0130`) | `docs/PHASE3_RELIABILITY_OBSERVABILITY.md` |
+| Phase 3 — Reliability, unified limits & observability | `stabilization/phase2-3` @ `0057672` (this report commit follows) | `0131_delivery_reliability_observability.sql` (after `0128`–`0130`) | `docs/PHASE3_RELIABILITY_OBSERVABILITY.md` |
 
 Rationale: Phase 1 is isolated so the urgent RBAC/retention fix can be reviewed and released independently. Phase 2 and Phase 3 are kept on separate commits on the same branch so Phase 3 can be reviewed/released only after Phase 2 acceptance.
 
