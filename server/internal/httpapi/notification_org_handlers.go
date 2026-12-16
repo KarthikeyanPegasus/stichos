@@ -15,7 +15,7 @@ import (
 )
 
 func (a *API) handleGetOrganizationNotificationSettings(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.view") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	ctx := r.Context()
@@ -106,7 +106,7 @@ func (a *API) handleGetOrganizationNotificationSettings(w http.ResponseWriter, r
 }
 
 func (a *API) handleUpdateOrganizationNotificationEvent(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.edit") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	key := r.PathValue("key")
@@ -342,7 +342,7 @@ func (a *API) handleUpdateOrganizationNotificationEvent(w http.ResponseWriter, r
 }
 
 func (a *API) handleUpdateOrganizationCustomerNotification(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.edit") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	key := r.PathValue("key")
@@ -403,7 +403,7 @@ func (a *API) handleUpdateOrganizationCustomerNotification(w http.ResponseWriter
 }
 
 func (a *API) handleUpdateOrganizationNotificationTemplate(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.edit") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	key := r.PathValue("key")
@@ -472,7 +472,7 @@ func (a *API) handleUpdateOrganizationNotificationTemplate(w http.ResponseWriter
 }
 
 func (a *API) handleDeleteOrganizationNotificationTemplate(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.edit") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	key := r.PathValue("key")
@@ -500,7 +500,7 @@ func (a *API) handleDeleteOrganizationNotificationTemplate(w http.ResponseWriter
 }
 
 func (a *API) handlePreviewOrganizationNotification(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.view") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	key := r.PathValue("key")
@@ -574,7 +574,7 @@ func (a *API) handlePreviewOrganizationNotification(w http.ResponseWriter, r *ht
 }
 
 func (a *API) handleOrganizationNotificationHistory(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.view") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	rows, err := a.listNotificationDeliveries(r.Context(), p.ActiveTenant.ID,
@@ -588,7 +588,7 @@ func (a *API) handleOrganizationNotificationHistory(w http.ResponseWriter, r *ht
 }
 
 func (a *API) handleOrganizationRetryNotificationDelivery(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.edit") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	id := r.PathValue("id")

@@ -99,7 +99,7 @@ Seeded rich templates: `order_update`, `invoice_update`, `payment_update`, `prod
 | GET, POST | `/api/v1/platform/notifications/suppressions` |
 | DELETE | `/api/v1/platform/notifications/suppressions/{id}` |
 
-### Organization Admin (`notifications.view` / `notifications.edit`, tenant from session)
+### Organization Admin (`settings.notifications` for organization administration; `notifications.view/edit` for personal inbox/preferences, tenant from session)
 
 | Method | Path |
 | --- | --- |
@@ -144,6 +144,7 @@ Unregistered outbox events still use a safe generic fallback (`in_app`, owner/ma
 - Global templates are wrapped in a responsive, email-client-compatible table layout. The layout, organization name, branding, footer and legal text are protected from organization overrides. Templates can be marked `is_protected` or `customizable=false` to block organization overrides entirely.
 - Secrets in `notification_provider_configs` are sealed with `INTEGRATION_ENCRYPTION_KEY`, never returned by the API and never included in audit logs. API audit records list only configuration keys, sender metadata and boolean state.
 - All organization APIs derive tenant identity from the authenticated session principal, never from request input. Organization history and retries enforce `tenant_id`. Super Admin endpoints enforce `PlatformAdmin`.
+- Organization-wide notification settings, recipient lists, customer policies, template overrides and tenant delivery history require the dedicated `settings.notifications` permission (owner and manager roles by default). Ordinary roles with `notifications.*` retain personal inbox/preference access only; they cannot alter organization notification policy.
 
 ## Provider integration and worker behavior
 
@@ -154,6 +155,7 @@ Unregistered outbox events still use a safe generic fallback (`in_app`, owner/ma
 - Customer queue worker: claims due email rows, checks valid address and global/tenant suppression, enforces a per-minute global email rate limit, retries transient failures with configurable exponential backoff (`make_interval`), moves permanent failures/max-attempt failures to `dead_letter`, logs every attempt in `notification_queue_attempts`, and never sends a `sent` row twice.
 - Default global delivery policy: 60 emails/minute, 5 attempts, 60s base backoff, 1800s max backoff. Configurable by Super Admin.
 - Customer email `idempotency_key` is `<outbox_event_id>:customer:email`; staff delivery idempotency is `<notification_id>:<channel>`. Outbox rows are marked `published` only after engine writes complete inside the same transaction.
+- Retention cleanup never deletes a notification that has `notification_deliveries` rows, so delivery/attempt history is preserved; only old read in-app rows without external delivery history are purged.
 
 ## User interfaces
 

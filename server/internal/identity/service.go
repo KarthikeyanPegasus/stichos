@@ -963,7 +963,7 @@ var roleTemplates = []roleTemplate{
 		"customers.*", "suppliers.*", "products.*", "materials.*", "orders.*", "quotations.*",
 		"production.*", "inventory.*", "procurement.*", "workforce.*", "machines.*",
 		"quality.*", "dispatch.*", "billing.*", "expenses.*", "calendar.*",
-		"reports.*", "dashboard.view", "notifications.*", "audit.view", "settings.view",
+		"reports.*", "dashboard.view", "notifications.*", "settings.notifications", "audit.view", "settings.view",
 		"onboarding.view", "documents.*", "data.*",
 	}},
 	{"sales", "Sales", "Customers, quotations and sales orders", []string{

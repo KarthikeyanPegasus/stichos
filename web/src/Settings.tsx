@@ -114,7 +114,7 @@ export function Settings({ me, onNavigate, initialSection, onSectionHandled }: P
   }, [initialSection]);
 
   const canSupport = me.permissions.includes("support.view");
-  const canNotifications = me.permissions.includes("notifications.view");
+  const canNotifications = me.permissions.includes("settings.notifications");
   const featureEnabled = (key: string) => me.features?.[key] !== false;
   const visibleSections = settingsSections.filter((item) => {
     if (item.key === "support") return canSupport;

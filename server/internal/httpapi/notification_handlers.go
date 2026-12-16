@@ -218,7 +218,7 @@ type notificationRule struct {
 }
 
 func (a *API) handleListNotificationRules(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.edit") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	rows, err := a.pool.Query(r.Context(), `
@@ -244,7 +244,7 @@ func (a *API) handleListNotificationRules(w http.ResponseWriter, r *http.Request
 }
 
 func (a *API) handleSetNotificationRule(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.edit") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	var req notificationRule
@@ -306,7 +306,7 @@ func (a *API) handleSetNotificationRule(w http.ResponseWriter, r *http.Request, 
 }
 
 func (a *API) handleListNotificationDeliveries(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.edit") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	rows, err := a.pool.Query(r.Context(), `
@@ -340,7 +340,7 @@ func (a *API) handleListNotificationDeliveries(w http.ResponseWriter, r *http.Re
 }
 
 func (a *API) handleRetryNotificationDelivery(w http.ResponseWriter, r *http.Request, p identity.Principal) {
-	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "notifications.edit") {
+	if !requireTenant(w, r, p) || !requirePermission(w, r, p, "settings.notifications") {
 		return
 	}
 	id := r.PathValue("id")

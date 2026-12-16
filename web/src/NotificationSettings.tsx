@@ -49,7 +49,7 @@ export function NotificationSettings({ me }: { me: Me }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const notify = { setError, setNotice };
-  const canEdit = me.permissions.includes("notifications.edit");
+  const canEdit = me.permissions.includes("settings.notifications");
 
   async function load() {
     setLoading(true); setError(null);
