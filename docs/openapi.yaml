@@ -8760,6 +8760,914 @@ paths:
         '204':
           description: Invitation revoked
 
+  "/platform/crm/audit-logs":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/audit-logs
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/campaigns":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/campaigns
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/campaigns
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/campaigns/{id}":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/campaigns/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/campaigns/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/campaigns/{id}/{action}":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/campaigns/{id}/{action}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/companies":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/companies
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/companies/{id}":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/companies/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/email-logs":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/email-logs
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/email-logs/{id}/bounce":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/email-logs/{id}/bounce
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/email-logs/{id}/delivered":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/email-logs/{id}/delivered
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/email-templates":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/email-templates
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/email-templates
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/email-templates/{id}":
+    delete:
+      tags:
+      - CRM
+      summary: DELETE /platform/crm/email-templates/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/email-templates/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/email-templates/{id}/preview":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/email-templates/{id}/preview
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/email-templates/{id}/test":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/email-templates/{id}/test
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/feature-requests":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/feature-requests
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/feature-requests
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/feature-requests/{id}":
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/feature-requests/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/filter-options":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/filter-options
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/follow-ups":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/follow-ups
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/follow-ups
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/follow-ups/{id}":
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/follow-ups/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/follow-ups/{id}/complete":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/follow-ups/{id}/complete
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/imports":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/imports
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/imports
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/imports/{id}":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/imports/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/imports/{id}/cancel":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/imports/{id}/cancel
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/imports/{id}/confirm":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/imports/{id}/confirm
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/imports/{id}/mapping":
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/imports/{id}/mapping
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/leads
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/leads
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads/{id}":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/leads/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/leads/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads/{id}/activities":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/leads/{id}/activities
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads/{id}/conversion":
+    put:
+      tags:
+      - CRM
+      summary: PUT /platform/crm/leads/{id}/conversion
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads/{id}/convert":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/leads/{id}/convert
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads/{id}/feature-requests":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/leads/{id}/feature-requests
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads/{id}/feature-requests/{linkID}":
+    delete:
+      tags:
+      - CRM
+      summary: DELETE /platform/crm/leads/{id}/feature-requests/{linkID}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads/{id}/reply":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/leads/{id}/reply
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads/{id}/score":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/leads/{id}/score
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads/{id}/sequence":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/leads/{id}/sequence
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/leads/{id}/status":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/leads/{id}/status
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/meetings":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/meetings
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/meetings
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/meetings/{id}":
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/meetings/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/meetings/{id}/complete":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/meetings/{id}/complete
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/offers":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/offers
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/offers
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/offers/{id}":
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/offers/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/offers/{id}/status":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/offers/{id}/status
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/overview":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/overview
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/pipeline-stages":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/pipeline-stages
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/pipeline-stages
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/pipeline-stages/{code}":
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/pipeline-stages/{code}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/reports/export":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/reports/export
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/scoring-weights":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/scoring-weights
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    put:
+      tags:
+      - CRM
+      summary: PUT /platform/crm/scoring-weights
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/settings":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/settings
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    put:
+      tags:
+      - CRM
+      summary: PUT /platform/crm/settings
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/suppressions":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/suppressions
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/suppressions
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/suppressions/{id}":
+    delete:
+      tags:
+      - CRM
+      summary: DELETE /platform/crm/suppressions/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/public/crm/unsubscribe/{token}":
+    get:
+      tags:
+      - CRM
+      summary: GET /public/crm/unsubscribe/{token}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /public/crm/unsubscribe/{token}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
 components:
   securitySchemes:
     bearerAuth:

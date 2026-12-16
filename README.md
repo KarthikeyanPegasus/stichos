@@ -174,6 +174,21 @@ Business endpoints are under `/api/v1`; infrastructure endpoints `/health/live`,
 | `POST` | `/auth/mfa/setup`, `/enable`, `/disable` | TOTP multi-factor authentication |
 | `GET`/`PATCH` | `/platform/tenants` | Platform-admin tenant lifecycle |
 
+## Sales & CRM (Super Admin)
+
+The Super Admin console includes a platform-scoped **Sales & CRM** module for
+prospect workbook import (XLSX/CSV with column mapping, validation and duplicate
+review), lead pipeline and discovery qualification, lead scoring, feature
+request grouping, customised offers, meetings, follow-ups, configurable email
+templates and background follow-up sequences, suppression/unsubscribe handling,
+conversion links to real tenants, dashboards, exports and audit logs. See
+[`docs/CRM_MODULE.md`](docs/CRM_MODULE.md) for architecture, schema, endpoints,
+background worker schedule, provider configuration and deployment notes.
+
+CRM routes live under `/api/v1/platform/crm/*` and require a platform admin
+(`PLATFORM_ADMIN_EMAILS`). Campaign and reminder emails reuse the Mailjet/SMTP
+configuration described below.
+
 ## Security and tenancy baseline
 
 - Tenant ID is derived from the authenticated session's active membership, never from request input. Every tenant query includes `tenant_id`.

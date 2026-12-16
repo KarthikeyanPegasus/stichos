@@ -4517,3 +4517,41 @@ kbd { display: inline-flex; align-items: center; justify-content: center; min-wi
   .card-head > div { min-width: 0; }
   .table-wrap { max-width: 100%; }
 }
+/* Sales & CRM (Super Admin) */
+.crm-topnav { display: flex; gap: 0.35rem; background: rgba(120, 120, 128, 0.12); padding: 0.25rem; border-radius: 12px; }
+.crm-topnav button { border: 0; background: transparent; padding: 0.45rem 0.85rem; border-radius: 9px; font-weight: 600; font-size: 0.85rem; color: var(--muted); cursor: pointer; }
+.crm-topnav button.active { background: var(--surface, #fff); color: var(--ink, #111); box-shadow: 0 1px 3px rgba(0,0,0,0.12); }
+.crm-nav { display: flex; flex-wrap: wrap; gap: 0.35rem; background: rgba(120, 120, 128, 0.1); padding: 0.3rem; border-radius: 14px; }
+.crm-nav button { border: 0; background: transparent; padding: 0.5rem 0.8rem; border-radius: 10px; font-weight: 550; font-size: 0.83rem; color: var(--muted); cursor: pointer; }
+.crm-nav button:hover { color: var(--ink); }
+.crm-nav button.active { background: var(--surface, #fff); color: var(--ink); box-shadow: 0 1px 4px rgba(0,0,0,0.12); }
+.crm-filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 0.7rem; align-items: end; }
+.crm-filter-grid label { display: grid; gap: 0.25rem; font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+.crm-filter-actions { display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap; }
+.crm-actions { display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap; }
+.crm-bulk-bar { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; padding: 0.6rem 0.75rem; margin-bottom: 0.75rem; border-radius: 12px; background: rgba(0, 113, 227, 0.07); }
+.crm-pager { display: flex; align-items: center; justify-content: flex-end; gap: 0.6rem; margin-top: 0.75rem; }
+.crm-chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+.crm-bars { display: grid; gap: 0.45rem; }
+.crm-bar-row { display: grid; grid-template-columns: minmax(90px, 1.2fr) 2fr auto; gap: 0.55rem; align-items: center; font-size: 0.8rem; }
+.crm-bar-track { height: 8px; border-radius: 999px; background: rgba(120, 120, 128, 0.14); overflow: hidden; }
+.crm-bar-fill { height: 100%; border-radius: 999px; background: var(--accent, #0071e3); }
+.crm-dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.65rem; margin: 0; }
+.crm-dl div { display: grid; gap: 0.1rem; }
+.crm-dl dt { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
+.crm-dl dd { margin: 0; font-weight: 500; word-break: break-word; }
+.crm-discovery { display: grid; gap: 0.45rem; margin: 0.8rem 0; }
+.crm-discovery-row { display: grid; grid-template-columns: minmax(140px, 1.4fr) minmax(90px, 1fr) auto; gap: 0.5rem; align-items: center; font-size: 0.82rem; }
+.crm-mapping-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 0.6rem; margin: 0.6rem 0 0.8rem; }
+.crm-mapping-grid label { display: grid; gap: 0.25rem; font-size: 0.78rem; font-weight: 600; color: var(--muted); text-transform: capitalize; }
+.crm-timeline { display: grid; gap: 0.65rem; max-height: 520px; overflow: auto; padding-right: 0.25rem; }
+.crm-timeline-item { display: grid; gap: 0.2rem; padding: 0.55rem 0.65rem; border-left: 2px solid rgba(0, 113, 227, 0.35); background: rgba(120, 120, 128, 0.05); border-radius: 0 10px 10px 0; }
+.crm-milestones { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.crm-audience-list { display: grid; gap: 0.3rem; max-height: 230px; overflow: auto; padding: 0.5rem; border: 1px solid rgba(120, 120, 128, 0.2); border-radius: 10px; }
+.crm-preview { margin-top: 0.7rem; padding: 0.75rem; border-radius: 10px; background: rgba(120, 120, 128, 0.08); }
+.crm-preview pre { white-space: pre-wrap; font-family: inherit; font-size: 0.83rem; margin-top: 0.4rem; }
+.crm-subnav { margin-top: 0.8rem; }
+@media (max-width: 760px) {
+  .crm-discovery-row { grid-template-columns: 1fr; }
+  .admin-topbar { flex-wrap: wrap; gap: 0.6rem; }
+}

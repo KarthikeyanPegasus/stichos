@@ -1,6 +1,8 @@
+import { useState } from "react";
 import { Me } from "./api";
 import { sewioMark } from "./assets";
 import { Platform } from "./Platform";
+import { Crm } from "./Crm";
 
 type Props = {
   me: Me;
@@ -8,6 +10,7 @@ type Props = {
 };
 
 export function AdminConsole({ me, onLogout }: Props) {
+  const [view, setView] = useState<"platform" | "crm">("platform");
   return (
     <div className="admin-shell">
       <header className="admin-topbar">
@@ -18,13 +21,17 @@ export function AdminConsole({ me, onLogout }: Props) {
             <small>Super admin console</small>
           </span>
         </a>
+        <nav className="crm-topnav" aria-label="Super admin sections">
+          <button className={view === "platform" ? "active" : ""} onClick={() => setView("platform")}>Platform</button>
+          <button className={view === "crm" ? "active" : ""} onClick={() => setView("crm")}>Sales &amp; CRM</button>
+        </nav>
         <div className="admin-topbar-actions">
           <span className="muted small">{me.user.email}</span>
           <button className="btn btn-ghost btn-sm" onClick={() => void onLogout()}>Sign out</button>
         </div>
       </header>
       <main className="content admin-content">
-        <Platform me={me} />
+        {view === "platform" ? <Platform me={me} /> : <Crm />}
       </main>
     </div>
   );

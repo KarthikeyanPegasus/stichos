@@ -197,7 +197,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<{ data:
   const headers = new Headers(init.headers);
   const impersonation = getImpersonationToken();
   if (impersonation) headers.set("Authorization", `Bearer ${impersonation}`);
-  if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const method = (init.method ?? "GET").toUpperCase();
   if (!["GET", "HEAD", "OPTIONS"].includes(method)) headers.set("X-CSRF-Token", csrfToken());
   const response = await fetch(path, { ...init, headers, credentials: "include" });
@@ -3291,3 +3291,136 @@ export type PortalCartInput = {
   account_id?: string; name?: string; notes?: string;
   lines?: { product_id?: string; description: string; quantity: string; unit?: string; unit_price?: string; tax_rate?: string }[];
 };
+
+// ---------------------------------------------------------------------------
+// Sales & CRM (Super Admin)
+// ---------------------------------------------------------------------------
+export type CRMRecord = Record<string, any>;
+
+export const crmApi = {
+  overview: (query = "") => request<CRMRecord>(`/api/v1/platform/crm/overview?${query}`),
+  filterOptions: () => request<CRMRecord>("/api/v1/platform/crm/filter-options"),
+  auditLogs: () => listRequest<CRMRecord>("/api/v1/platform/crm/audit-logs"),
+  settings: () => request<CRMRecord>("/api/v1/platform/crm/settings"),
+  updateSettings: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/settings", { method: "PUT", body: JSON.stringify(input) }),
+  updateWeights: (weights: CRMRecord[]) =>
+    request<CRMRecord[]>("/api/v1/platform/crm/scoring-weights", { method: "PUT", body: JSON.stringify({ weights }) }),
+  createStage: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/pipeline-stages", { method: "POST", body: JSON.stringify(input) }),
+  updateStage: (code: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/pipeline-stages/${encodeURIComponent(code)}`, { method: "PATCH", body: JSON.stringify(input) }),
+
+  imports: () => listRequest<CRMRecord>("/api/v1/platform/crm/imports"),
+  importDetail: (id: string) => request<CRMRecord>(`/api/v1/platform/crm/imports/${id}`),
+  uploadImport: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<CRMRecord>("/api/v1/platform/crm/imports", { method: "POST", body: form });
+  },
+  mapImport: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/imports/${id}/mapping`, { method: "PATCH", body: JSON.stringify(input) }),
+  confirmImport: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/imports/${id}/confirm`, { method: "POST", body: JSON.stringify(input) }),
+  cancelImport: (id: string) =>
+    request<CRMRecord>(`/api/v1/platform/crm/imports/${id}/cancel`, { method: "POST", body: "{}" }),
+
+  leads: (query = "") => listRequest<CRMRecord>(`/api/v1/platform/crm/leads?${query}`),
+  lead: (id: string) => request<CRMRecord>(`/api/v1/platform/crm/leads/${id}`),
+  createLead: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/leads", { method: "POST", body: JSON.stringify(input) }),
+  updateLead: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/leads/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  changeLeadStatus: (id: string, status_code: string, reason = "") =>
+    request<CRMRecord>(`/api/v1/platform/crm/leads/${id}/status`, { method: "POST", body: JSON.stringify({ status_code, reason }) }),
+  addLeadActivity: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/leads/${id}/activities`, { method: "POST", body: JSON.stringify(input) }),
+  scoreLead: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/leads/${id}/score`, { method: "POST", body: JSON.stringify(input) }),
+  replyLead: (id: string, notes = "") =>
+    request<CRMRecord>(`/api/v1/platform/crm/leads/${id}/reply`, { method: "POST", body: JSON.stringify({ notes }) }),
+  leadSequence: (id: string, action: "pause" | "resume", reason = "") =>
+    request<CRMRecord>(`/api/v1/platform/crm/leads/${id}/sequence`, { method: "POST", body: JSON.stringify({ action, reason }) }),
+  convertLead: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/leads/${id}/convert`, { method: "POST", body: JSON.stringify(input) }),
+  updateConversion: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/leads/${id}/conversion`, { method: "PUT", body: JSON.stringify(input) }),
+  addLeadFeature: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/leads/${id}/feature-requests`, { method: "POST", body: JSON.stringify(input) }),
+  removeLeadFeature: (id: string, linkID: string) =>
+    request<CRMRecord>(`/api/v1/platform/crm/leads/${id}/feature-requests/${linkID}`, { method: "DELETE" }),
+
+  companies: (q = "") => listRequest<CRMRecord>(`/api/v1/platform/crm/companies?q=${encodeURIComponent(q)}`),
+  company: (id: string) => request<CRMRecord>(`/api/v1/platform/crm/companies/${id}`),
+
+  followUps: (query = "") => listRequest<CRMRecord>(`/api/v1/platform/crm/follow-ups?${query}`),
+  createFollowUp: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/follow-ups", { method: "POST", body: JSON.stringify(input) }),
+  updateFollowUp: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/follow-ups/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  completeFollowUp: (id: string, outcome = "") =>
+    request<CRMRecord>(`/api/v1/platform/crm/follow-ups/${id}/complete`, { method: "POST", body: JSON.stringify({ outcome }) }),
+
+  meetings: (query = "") => listRequest<CRMRecord>(`/api/v1/platform/crm/meetings?${query}`),
+  createMeeting: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/meetings", { method: "POST", body: JSON.stringify(input) }),
+  updateMeeting: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/meetings/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  completeMeeting: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/meetings/${id}/complete`, { method: "POST", body: JSON.stringify(input) }),
+
+  offers: (query = "") => listRequest<CRMRecord>(`/api/v1/platform/crm/offers?${query}`),
+  createOffer: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/offers", { method: "POST", body: JSON.stringify(input) }),
+  updateOffer: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/offers/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  setOfferStatus: (id: string, status: string, reason = "") =>
+    request<CRMRecord>(`/api/v1/platform/crm/offers/${id}/status`, { method: "POST", body: JSON.stringify({ status, reason }) }),
+
+  featureRequests: (query = "") => listRequest<CRMRecord>(`/api/v1/platform/crm/feature-requests?${query}`),
+  createFeatureRequest: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/feature-requests", { method: "POST", body: JSON.stringify(input) }),
+  updateFeatureRequest: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/feature-requests/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+
+  emailTemplates: () => listRequest<CRMRecord>("/api/v1/platform/crm/email-templates"),
+  createEmailTemplate: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/email-templates", { method: "POST", body: JSON.stringify(input) }),
+  updateEmailTemplate: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/email-templates/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  deleteEmailTemplate: (id: string) =>
+    request<void>(`/api/v1/platform/crm/email-templates/${id}`, { method: "DELETE" }),
+  previewEmailTemplate: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/email-templates/${id}/preview`, { method: "POST", body: JSON.stringify(input) }),
+  testEmailTemplate: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/email-templates/${id}/test`, { method: "POST", body: JSON.stringify(input) }),
+
+  campaigns: () => listRequest<CRMRecord>("/api/v1/platform/crm/campaigns"),
+  campaign: (id: string) => request<CRMRecord>(`/api/v1/platform/crm/campaigns/${id}`),
+  createCampaign: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/campaigns", { method: "POST", body: JSON.stringify(input) }),
+  updateCampaign: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/campaigns/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  campaignAction: (id: string, action: "activate" | "pause" | "cancel", reason = "") =>
+    request<CRMRecord>(`/api/v1/platform/crm/campaigns/${id}/${action}`, { method: "POST", body: JSON.stringify({ reason }) }),
+  emailLogs: (query = "") => listRequest<CRMRecord>(`/api/v1/platform/crm/email-logs?${query}`),
+  bounceEmailLog: (id: string, reason = "") =>
+    request<CRMRecord>(`/api/v1/platform/crm/email-logs/${id}/bounce`, { method: "POST", body: JSON.stringify({ reason }) }),
+  markEmailDelivered: (id: string) =>
+    request<CRMRecord>(`/api/v1/platform/crm/email-logs/${id}/delivered`, { method: "POST", body: "{}" }),
+  suppressions: () => request<CRMRecord>("/api/v1/platform/crm/suppressions"),
+  createSuppression: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/suppressions", { method: "POST", body: JSON.stringify(input) }),
+  deleteSuppression: (id: string) =>
+    request<void>(`/api/v1/platform/crm/suppressions/${id}`, { method: "DELETE" }),
+  exportLeads: (query: string) => {
+    const params = new URLSearchParams(query);
+    const format = params.get("format") === "xlsx" ? "xlsx" : "csv";
+    params.delete("format");
+    return downloadFile(`/api/v1/platform/crm/reports/export?format=${format}${query ? "&" + params.toString() : ""}`, `sewio-crm-leads.${format}`);
+  },
+};
+
+export async function crmLeadImportUpload(file: File) {
+  return crmApi.uploadImport(file);
+}

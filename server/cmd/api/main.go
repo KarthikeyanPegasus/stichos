@@ -17,6 +17,7 @@ import (
 	"github.com/sewio/sewio/internal/billing"
 	"github.com/sewio/sewio/internal/cache"
 	"github.com/sewio/sewio/internal/config"
+	"github.com/sewio/sewio/internal/crm"
 	"github.com/sewio/sewio/internal/database"
 	"github.com/sewio/sewio/internal/httpapi"
 	"github.com/sewio/sewio/internal/identity"
@@ -121,6 +122,11 @@ func main() {
 	} else {
 		slog.Warn("email delivery disabled: no email provider configured (set MAILJET_API_KEY, MAILJET_API_SECRET and MAILJET_FROM_EMAIL, or SMTP_HOST and SMTP_FROM)")
 	}
+	var crmEmailSender notify.Sender
+	if s, ok := senders["email"]; ok {
+		crmEmailSender = s
+	}
+	go crm.NewWorker(pool, crm.WithSender(crmEmailSender), crm.WithBaseURL(cfg.FrontendURL)).Run(ctx)
 	go scheduler.NewWorker(pool, scheduler.WithBaseURL(cfg.FrontendURL)).Run(ctx)
 	go scheduler.NewDunningWorker(pool).Run(ctx)
 	go scheduler.NewExpiryWorker(pool).Run(ctx)
