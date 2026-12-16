@@ -144,12 +144,13 @@ func main() {
 	go alerts.NewWorker(pool, cfg.AlertWebhookURL, cfg.AlertWebhookSecret).Run(ctx)
 	go webhooks.NewWorker(pool, sealer).Run(ctx)
 
-	var limiter ratelimit.Limiter = ratelimit.NewMemory(20, 5*time.Minute)
+	var limiter ratelimit.Limiter = ratelimit.NewMemory(20, 5*time.Minute).WithName("auth")
 	var redisLimiter *ratelimit.Redis
 	if cfg.RedisURL != "" {
 		if configured, err := ratelimit.NewRedis(ctx, cfg.RedisURL, 20, 5*time.Minute); err != nil {
 			slog.Warn("redis rate limiter unavailable; using in-process limiter", "error", err)
 		} else {
+			configured.WithName("auth")
 			redisLimiter = configured
 			limiter = configured
 			defer redisLimiter.Close()

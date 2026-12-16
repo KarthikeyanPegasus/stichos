@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sewio/sewio/internal/observability"
 	"github.com/sewio/sewio/internal/partners"
 )
 
@@ -27,8 +28,11 @@ func (w *PartnerCommissionWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if _, err := partners.AccrueCommissions(ctx, w.pool); err != nil && ctx.Err() == nil {
-				slog.Error("partner commission worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "partner_commission")
+			_, werr := partners.AccrueCommissions(cycleCtx, w.pool)
+			observability.RecordWorkerRun("partner_commission", werr)
+			if werr != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "partner commission worker", "correlation_id", corrID, "error", werr)
 			}
 		}
 	}

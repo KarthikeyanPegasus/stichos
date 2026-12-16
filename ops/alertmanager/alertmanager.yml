@@ -1,0 +1,77 @@
+# Alertmanager configuration template for Sewio.
+#
+# TEMPLATE ONLY: every endpoint below uses the reserved .invalid domain and is
+# intentionally non-deliverable. Operators MUST replace the placeholder URLs
+# (and add authentication/secret configuration via a secret mount or
+# alertmanager secret file) before deploying. Do not commit real webhook URLs,
+# tokens, email addresses, or phone numbers to this repository.
+#
+# See ops/alertmanager/README.md for validation and safe testing steps.
+
+global:
+  resolve_timeout: 5m
+
+# Default receiver for alerts that do not match a more specific child route.
+route:
+  receiver: ops-webhook
+  group_by: ["alertname", "worker", "severity"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Critical alerts page the on-call receiver immediately and repeat more
+    # often than warnings.
+    - receiver: critical-on-call
+      matchers:
+        - severity="critical"
+      group_wait: 10s
+      group_interval: 2m
+      repeat_interval: 1h
+      continue: false
+    # Warning alerts go to the operations webhook on the normal cadence.
+    - receiver: ops-webhook
+      matchers:
+        - severity="warning"
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      continue: false
+    # Informational alerts are batched into a low-noise digest cadence.
+    - receiver: ops-webhook
+      matchers:
+        - severity="info"
+      group_wait: 5m
+      group_interval: 30m
+      repeat_interval: 12h
+      continue: false
+
+receivers:
+  - name: ops-webhook
+    webhook_configs:
+      # PLACEHOLDER: replace with the real operations receiver URL, e.g.
+      # https://alerts.example.invalid/ops-webhook (non-deliverable template).
+      - url: "https://alerts.example.invalid/ops-webhook"
+        send_resolved: true
+        # Retry behavior is controlled by Alertmanager's built-in webhook
+        # notifier defaults (HTTP 2xx is success; 5xx/network errors are
+        # retried with exponential backoff). Do not rely on a custom retry
+        # field here; keep the receiver idempotent.
+
+  - name: critical-on-call
+    webhook_configs:
+      # PLACEHOLDER: replace with the real on-call paging webhook URL. If the
+      # paging provider requires a bearer token or basic auth, inject it via
+      # `http_config.authorization` or `http_config.basic_auth` at deployment
+      # time using a secret mount; never commit real credentials.
+      - url: "https://alerts.example.invalid/oncall-webhook"
+        send_resolved: true
+
+inhibit_rules:
+  # A firing critical alert suppresses warning/info alerts with the same
+  # alertname and context (worker, service, or instance where present). Keep
+  # labels consistent across severities if you add context labels.
+  - source_matchers:
+      - severity="critical"
+    target_matchers:
+      - severity=~"warning|info"
+    equal: ["alertname"]

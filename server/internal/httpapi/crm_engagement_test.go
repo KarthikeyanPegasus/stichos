@@ -615,12 +615,16 @@ func TestCRMCouponsSignupAttributionAndCampaignAnalytics(t *testing.T) {
 			ActiveTenant struct {
 				ID string `json:"id"`
 			} `json:"active_tenant"`
+			User struct {
+				ID string `json:"id"`
+			} `json:"user"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &regOut); err != nil {
 		t.Fatalf("decode register: %v", err)
 	}
 	newToken, newTenantID := regOut.Data.SessionToken, regOut.Data.ActiveTenant.ID
+	newUserID := regOut.Data.User.ID
 
 	var attrStatus, matchMethod, regSource, attrLeadID, attrCampaignID, attrEmailLogID, attrCoupon string
 	var firstTouchCampaign, lastTouchCampaign *string
@@ -695,23 +699,48 @@ func TestCRMCouponsSignupAttributionAndCampaignAnalytics(t *testing.T) {
 		"plan_id": starterID, "coupon_code": couponCode,
 	})
 	if resp.StatusCode != http.StatusUnprocessableEntity {
-		// Payment provider is intentionally not configured in tests, so the
-		// priced checkout stays pending; pricing and redemption must be recorded.
+		// Payment provider is intentionally not configured in tests.
 		t.Fatalf("paid checkout without provider status = %d, body=%s", resp.StatusCode, body)
 	}
-	var checkoutID, checkoutCRMCode string
+	// Provider configuration failure compensates the pending checkout:
+	// checkout and reservation are closed so no orphan pending state or held
+	// coupon quota remains.
+	var failedCheckoutID, failedCheckoutStatus, failedRedemptionStatus, failedPaymentStatus string
+	if err := env.pool.QueryRow(t.Context(), `
+		SELECT id::text, status FROM subscription_checkouts
+		WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 1`, newTenantID).Scan(&failedCheckoutID, &failedCheckoutStatus); err != nil {
+		t.Fatalf("failed checkout row: %v", err)
+	}
+	if failedCheckoutStatus != checkoutStatusCancelled {
+		t.Fatalf("provider-not-configured checkout status = %s, want cancelled", failedCheckoutStatus)
+	}
+	_ = env.pool.QueryRow(t.Context(), `
+		SELECT redemption_status, payment_status FROM crm_coupon_redemptions
+		WHERE subscription_checkout_id=$1`, failedCheckoutID).Scan(&failedRedemptionStatus, &failedPaymentStatus)
+	if failedRedemptionStatus != "cancelled" || failedPaymentStatus != "not_applicable" {
+		t.Fatalf("compensated redemption = %s/%s, want cancelled/not_applicable", failedRedemptionStatus, failedPaymentStatus)
+	}
+	// Create a fresh pending checkout through the core path (as a configured
+	// provider would) to exercise successful coupon activation.
+	api := &API{pool: env.pool}
+	pricing, err := api.createSubscriptionCheckout(t.Context(), newTenantID, newUserID, starterID, couponCode)
+	if err != nil {
+		t.Fatalf("create pending coupon checkout: %v", err)
+	}
+	checkoutID := pricing.ID
+	var checkoutCRMCode string
 	var gross, discountAmt, amount string
 	if err := env.pool.QueryRow(t.Context(), `
-		SELECT id::text, COALESCE(crm_coupon_code,''), gross_amount::text, discount_amount::text, amount::text
-		FROM subscription_checkouts WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 1`, newTenantID).
-		Scan(&checkoutID, &checkoutCRMCode, &gross, &discountAmt, &amount); err != nil {
+		SELECT COALESCE(crm_coupon_code,''), gross_amount::text, discount_amount::text, amount::text
+		FROM subscription_checkouts WHERE tenant_id=$1 AND id=$2`, newTenantID, checkoutID).
+		Scan(&checkoutCRMCode, &gross, &discountAmt, &amount); err != nil {
 		t.Fatalf("checkout row: %v", err)
 	}
 	if checkoutCRMCode != couponCode || !strings.HasPrefix(gross, "1499") || !strings.HasPrefix(discountAmt, "374.75") || !strings.HasPrefix(amount, "1124.25") {
 		t.Fatalf("checkout coupon pricing wrong: code=%s gross=%s discount=%s amount=%s", checkoutCRMCode, gross, discountAmt, amount)
 	}
 	var redemptionCountForCoupon int
-	_ = env.pool.QueryRow(t.Context(), `SELECT count(*) FROM crm_coupon_redemptions WHERE coupon_code=$1 AND tenant_id=$2`, couponCode, newTenantID).Scan(&redemptionCountForCoupon)
+	_ = env.pool.QueryRow(t.Context(), `SELECT count(*) FROM crm_coupon_redemptions WHERE coupon_code=$1 AND tenant_id=$2 AND redemption_status IN ('applied','redeemed','payment_completed')`, couponCode, newTenantID).Scan(&redemptionCountForCoupon)
 	if redemptionCountForCoupon != 1 {
 		t.Fatalf("checkout duplicated redemption rows: %d", redemptionCountForCoupon)
 	}
@@ -722,7 +751,6 @@ func TestCRMCouponsSignupAttributionAndCampaignAnalytics(t *testing.T) {
 	}
 
 	// Simulate gateway payment completion through the existing activation path.
-	api := &API{pool: env.pool}
 	if err := api.activateSubscriptionCheckout(t.Context(), newTenantID, checkoutID, "provider-coupon-paid"); err != nil {
 		t.Fatalf("activate coupon checkout: %v", err)
 	}

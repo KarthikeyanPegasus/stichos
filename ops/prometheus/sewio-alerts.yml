@@ -51,6 +51,15 @@ groups:
           summary: "CRM webhook processing failures"
           description: "CRM webhook event transaction failed; provider will retry, investigate database/log errors."
 
+      - alert: SewioCRMInternalNotificationDeadLetters
+        expr: increase(sewio_crm_internal_notifications_total{status="dead_letter"}[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CRM internal notification dead-letter events detected"
+          description: "One or more CRM internal notifications were moved to dead_letter in the last 15 minutes."
+
       - alert: SewioSendLimitSaturation
         expr: increase(sewio_send_limit_rejections_total[5m]) > 0
         for: 5m
@@ -61,13 +70,40 @@ groups:
           description: "At least one email worker hit the shared per-minute sending limit; sends are deferred, not dropped."
 
       - alert: SewioWorkerStale
-        expr: time() - sewio_worker_last_success_timestamp_seconds > 900
+        expr: time() - sewio_worker_last_success_timestamp_seconds{worker!~"dunning|machine_telemetry|expiry|partner_commission|production_risk|retention|tenant_health|usage_meter"} > 900
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "Background worker {{ $labels.worker }} has not succeeded recently"
-          description: "No successful worker cycle recorded for more than 15 minutes."
+          description: "No successful worker cycle recorded for more than 15 minutes (fast-interval workers)."
+
+      - alert: SewioMachineTelemetryWorkerStale
+        expr: time() - sewio_worker_last_success_timestamp_seconds{worker="machine_telemetry"} > 2100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "machine_telemetry worker has not succeeded recently"
+          description: "No successful machine_telemetry cycle recorded for more than 35 minutes (15-minute interval plus grace)."
+
+      - alert: SewioHourlyWorkerStale
+        expr: time() - sewio_worker_last_success_timestamp_seconds{worker="dunning"} > 4500
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "dunning worker has not succeeded recently"
+          description: "No successful dunning cycle recorded for more than 75 minutes (1-hour interval plus grace)."
+
+      - alert: SewioSixHourWorkerStale
+        expr: time() - sewio_worker_last_success_timestamp_seconds{worker=~"expiry|partner_commission|production_risk|retention|tenant_health|usage_meter"} > 25200
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Six-hour worker {{ $labels.worker }} has not succeeded recently"
+          description: "No successful cycle recorded for more than 7 hours (6-hour interval plus grace)."
 
       - alert: SewioTrackingRateLimited
         expr: increase(sewio_tracking_rate_limited_total[5m]) > 50
@@ -77,3 +113,189 @@ groups:
         annotations:
           summary: "Public CRM tracking abuse/rate limiting spike"
           description: "Dedicated public tracking limits are rejecting a high volume of requests."
+
+  - name: sewio-worker-liveness
+    rules:
+      # Absent-series detection: SewioWorkerStale above cannot fire when a worker
+      # has never recorded a success (the series does not exist yet). These
+      # explicit rules cover critical workers that never become live after startup.
+      # Note: Prometheus `absent_over_time` cannot select one missing label value
+      # out of many with a regex, so each critical worker gets its own rule.
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="notification_engine"}[15m]) == 1
+        for: 10m
+        labels:
+          severity: critical
+          worker: notification_engine
+        annotations:
+          summary: "Worker notification_engine has never reported a successful run"
+          description: "No successful cycle metric exists for notification_engine in the last 15 minutes."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="notification_queue"}[15m]) == 1
+        for: 10m
+        labels:
+          severity: critical
+          worker: notification_queue
+        annotations:
+          summary: "Worker notification_queue has never reported a successful run"
+          description: "No successful cycle metric exists for notification_queue in the last 15 minutes."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="notification_delivery"}[15m]) == 1
+        for: 10m
+        labels:
+          severity: critical
+          worker: notification_delivery
+        annotations:
+          summary: "Worker notification_delivery has never reported a successful run"
+          description: "No successful cycle metric exists for notification_delivery in the last 15 minutes."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="buyer_email"}[15m]) == 1
+        for: 10m
+        labels:
+          severity: critical
+          worker: buyer_email
+        annotations:
+          summary: "Worker buyer_email has never reported a successful run"
+          description: "No successful cycle metric exists for buyer_email in the last 15 minutes."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="crm"}[15m]) == 1
+        for: 10m
+        labels:
+          severity: critical
+          worker: crm
+        annotations:
+          summary: "Worker crm has never reported a successful run"
+          description: "No successful cycle metric exists for crm in the last 15 minutes."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="retention"}[15m]) == 1
+        for: 370m
+        labels:
+          severity: critical
+          worker: retention
+        annotations:
+          summary: "Worker retention has never reported a successful run"
+          description: "No successful cycle metric exists for retention within its expected 6-hour interval plus startup grace."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="scheduled_export"}[15m]) == 1
+        for: 10m
+        labels:
+          severity: critical
+          worker: scheduled_export
+        annotations:
+          summary: "Worker scheduled_export has never reported a successful run"
+          description: "No successful cycle metric exists for scheduled_export in the last 15 minutes."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="subscription_lifecycle"}[15m]) == 1
+        for: 10m
+        labels:
+          severity: critical
+          worker: subscription_lifecycle
+        annotations:
+          summary: "Worker subscription_lifecycle has never reported a successful run"
+          description: "No successful cycle metric exists for subscription_lifecycle in the last 15 minutes."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="dunning"}[15m]) == 1
+        for: 70m
+        labels:
+          severity: critical
+          worker: dunning
+        annotations:
+          summary: "Worker dunning has never reported a successful run"
+          description: "No successful cycle metric exists for dunning within its 1-hour interval plus startup grace."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="expiry"}[15m]) == 1
+        for: 370m
+        labels:
+          severity: critical
+          worker: expiry
+        annotations:
+          summary: "Worker expiry has never reported a successful run"
+          description: "No successful cycle metric exists for expiry within its expected 6-hour interval plus startup grace."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="machine_telemetry"}[15m]) == 1
+        for: 20m
+        labels:
+          severity: critical
+          worker: machine_telemetry
+        annotations:
+          summary: "Worker machine_telemetry has never reported a successful run"
+          description: "No successful cycle metric exists for machine_telemetry within its 15-minute interval plus startup grace."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="production_risk"}[15m]) == 1
+        for: 370m
+        labels:
+          severity: critical
+          worker: production_risk
+        annotations:
+          summary: "Worker production_risk has never reported a successful run"
+          description: "No successful cycle metric exists for production_risk within its expected 6-hour interval plus startup grace."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="tenant_health"}[15m]) == 1
+        for: 370m
+        labels:
+          severity: critical
+          worker: tenant_health
+        annotations:
+          summary: "Worker tenant_health has never reported a successful run"
+          description: "No successful cycle metric exists for tenant_health within its expected 6-hour interval plus startup grace."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="partner_commission"}[15m]) == 1
+        for: 370m
+        labels:
+          severity: critical
+          worker: partner_commission
+        annotations:
+          summary: "Worker partner_commission has never reported a successful run"
+          description: "No successful cycle metric exists for partner_commission within its expected 6-hour interval plus startup grace."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="usage_meter"}[15m]) == 1
+        for: 370m
+        labels:
+          severity: critical
+          worker: usage_meter
+        annotations:
+          summary: "Worker usage_meter has never reported a successful run"
+          description: "No successful cycle metric exists for usage_meter within its expected 6-hour interval plus startup grace."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="alerts"}[15m]) == 1
+        for: 10m
+        labels:
+          severity: critical
+          worker: alerts
+        annotations:
+          summary: "Worker alerts has never reported a successful run"
+          description: "No successful cycle metric exists for alerts in the last 15 minutes."
+
+      - alert: SewioWorkerLivenessMissing
+        expr: absent_over_time(sewio_worker_last_success_timestamp_seconds{worker="webhooks"}[15m]) == 1
+        for: 10m
+        labels:
+          severity: critical
+          worker: webhooks
+        annotations:
+          summary: "Worker webhooks has never reported a successful run"
+          description: "No successful cycle metric exists for webhooks in the last 15 minutes."
+
+      - alert: SewioWorkerError
+        expr: increase(sewio_worker_runs_total{status="error"}[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Background worker {{ $labels.worker }} reported failing cycles"
+          description: "One or more worker runs failed in the last 15 minutes; check correlated logs using correlation_id."

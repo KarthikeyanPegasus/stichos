@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +13,8 @@ import (
 	"github.com/sewio/sewio/internal/identity"
 	"github.com/sewio/sewio/internal/integrations"
 )
+
+var createHostedSubscriptionCheckout = integrations.CreateCheckout
 
 // handleSubscriptionCheckout prices a plan (with an optional coupon), creates a
 // hosted checkout and records the intent. A zero-value checkout activates
@@ -46,6 +47,7 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 
 	if totalAmount.IsZero() {
 		if err := a.activateSubscriptionCheckout(r.Context(), p.ActiveTenant.ID, checkoutID, ""); err != nil {
+			_ = a.compensatePendingCheckout(r.Context(), p.ActiveTenant.ID, checkoutID, "", "zero_value_activation_failed", checkoutStatusFailed, false, "", nil)
 			a.fail(w, r, err)
 			return
 		}
@@ -60,10 +62,15 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 	provider := "razorpay"
 	config, enabled, err := a.platformPaymentConfig(r.Context(), provider)
 	if err != nil || !enabled {
+		if compErr := a.compensatePendingCheckout(r.Context(), p.ActiveTenant.ID, checkoutID, provider,
+			"provider_not_configured", checkoutStatusCancelled, false, "", map[string]any{"provider_configured": false}); compErr != nil {
+			a.fail(w, r, compErr)
+			return
+		}
 		a.fail(w, r, invalid("provider", "NOT_CONFIGURED", "Razorpay is not configured for platform plan payments yet. Contact your platform administrator."))
 		return
 	}
-	result, err := integrations.CreateCheckout(r.Context(), provider, config, integrations.CheckoutRequest{
+	result, err := createHostedSubscriptionCheckout(r.Context(), provider, config, integrations.CheckoutRequest{
 		InvoiceID:   checkoutID,
 		Description: "Sewio " + planName + " subscription",
 		Amount:      totalAmount,
@@ -72,23 +79,64 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 		CancelURL:   a.cfg.FrontendURL + "/?billing=cancelled",
 	})
 	if err != nil {
+		timeout := isProviderTimeout(err)
+		reason := "provider_order_creation_failed"
+		if timeout {
+			reason = "provider_order_creation_timeout"
+		}
+		if compErr := a.compensatePendingCheckout(r.Context(), p.ActiveTenant.ID, checkoutID, provider,
+			reason, checkoutStatusFailed, true, "", map[string]any{
+				"timeout": timeout, "provider_order_creation_outcome_unknown": true,
+			}); compErr != nil {
+			a.fail(w, r, compErr)
+			return
+		}
 		a.fail(w, r, invalid("provider", "CHECKOUT_FAILED", err.Error()))
 		return
 	}
-	if _, err := a.pool.Exec(r.Context(), `
-		UPDATE subscription_checkouts
-		SET provider=$2, provider_checkout_id=$3, checkout_url=$4
-		WHERE tenant_id=$1 AND id=$5`,
-		p.ActiveTenant.ID, provider, result.ProviderOrderID, result.CheckoutURL, checkoutID); err != nil {
-		a.fail(w, r, err)
-		return
-	}
-	if _, err := a.pool.Exec(r.Context(), `
-		INSERT INTO payment_attempts
-			(tenant_id, subscription_checkout_id, provider, provider_order_id, amount, currency, status, checkout_url, raw, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		p.ActiveTenant.ID, checkoutID, provider, result.ProviderOrderID, totalAmount.StringFixed(4),
-		currency, result.Status, result.CheckoutURL, result.Raw, p.User.ID); err != nil {
+	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
+		if err := lockTenantSubscriptionLifecycle(r.Context(), tx, p.ActiveTenant.ID); err != nil {
+			return err
+		}
+		var status, amountRaw, cur string
+		if err := tx.QueryRow(r.Context(), `
+			SELECT status, amount::text, currency FROM subscription_checkouts
+			WHERE tenant_id=$1 AND id=$2 FOR UPDATE`, p.ActiveTenant.ID, checkoutID).
+			Scan(&status, &amountRaw, &cur); err != nil {
+			return err
+		}
+		if status != checkoutStatusPending {
+			_, _, recErr := a.recordPaymentReconciliationTx(r.Context(), tx, p.ActiveTenant.ID, checkoutID, "",
+				"provider_order_created_checkout_not_pending", provider, result.ProviderOrderID, "",
+				amountRaw, cur, map[string]any{"checkout_status": status, "provider": provider},
+				"checkout:"+checkoutID+":unbound_order:"+result.ProviderOrderID)
+			if recErr != nil {
+				return recErr
+			}
+			return invalid("checkout", "CHECKOUT_STATE_CHANGED", "This checkout can no longer be paid.")
+		}
+		if _, err := tx.Exec(r.Context(), `
+			UPDATE subscription_checkouts
+			SET provider=$2, provider_checkout_id=$3, checkout_url=$4, updated_at=now()
+			WHERE tenant_id=$1 AND id=$5`,
+			p.ActiveTenant.ID, provider, result.ProviderOrderID, result.CheckoutURL, checkoutID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.Context(), `
+			INSERT INTO payment_attempts
+				(tenant_id, subscription_checkout_id, provider, provider_order_id, amount, currency, status, checkout_url, raw, created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+			p.ActiveTenant.ID, checkoutID, provider, result.ProviderOrderID, totalAmount.StringFixed(4),
+			currency, result.Status, result.CheckoutURL, result.Raw, p.User.ID)
+		return err
+	})
+	if err != nil {
+		if compErr := a.compensatePendingCheckout(r.Context(), p.ActiveTenant.ID, checkoutID, provider,
+			"provider_order_persist_failed", checkoutStatusFailed, true, result.ProviderOrderID,
+			map[string]any{"timeout": false, "provider_order_id": result.ProviderOrderID}); compErr != nil {
+			a.fail(w, r, compErr)
+			return
+		}
 		a.fail(w, r, err)
 		return
 	}
@@ -229,6 +277,9 @@ func (a *API) createSubscriptionCheckout(ctx context.Context, tenantID, userID, 
 		return subscriptionCheckoutPricing{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := lockTenantSubscriptionLifecycle(ctx, tx, tenantID); err != nil {
+		return subscriptionCheckoutPricing{}, err
+	}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO subscription_checkouts
 			(tenant_id, plan_id, coupon_id, coupon_code, gross_amount, discount_amount, amount,
@@ -279,140 +330,24 @@ func (a *API) tenantGSTState(ctx context.Context, tenantID string) string {
 }
 
 // activateSubscriptionCheckout applies a paid checkout to the latest subscription.
+// It is retained for zero-value and legacy direct callers; provider webhooks use
+// applySubscriptionPaymentEvent so attempt/checkout/reconciliation updates are
+// atomic with activation.
 func (a *API) activateSubscriptionCheckout(ctx context.Context, tenantID, checkoutID, providerOrderID string) error {
 	return database.WithTx(ctx, a.pool, func(tx pgx.Tx) error {
-		var planID, currency, interval, status, planName, amount, taxAmount, totalAmount, supplyType string
-		var taxRate, placeOfSupply *string
-		var couponID, crmCouponID, crmCouponCode *string
-		var trialExtensionDays int
-		err := tx.QueryRow(ctx, `
-			SELECT sc.plan_id, sc.currency, sc.status, sc.coupon_id, p.billing_interval, p.name,
-			       sc.amount::text, sc.tax_amount::text, sc.total_amount::text,
-			       p.tax_rate::text, sc.place_of_supply, sc.supply_type,
-			       sc.crm_coupon_id::text, sc.crm_coupon_code, sc.trial_extension_days
-			FROM subscription_checkouts sc
-			JOIN plans p ON p.id = sc.plan_id
-			WHERE sc.tenant_id = $1 AND sc.id = $2 FOR UPDATE`, tenantID, checkoutID).
-			Scan(&planID, &currency, &status, &couponID, &interval, &planName, &amount, &taxAmount,
-				&totalAmount, &taxRate, &placeOfSupply, &supplyType,
-				&crmCouponID, &crmCouponCode, &trialExtensionDays)
+		if err := lockTenantSubscriptionLifecycle(ctx, tx, tenantID); err != nil {
+			return err
+		}
+		res, err := a.activatePendingSubscriptionCheckoutTx(ctx, tx, tenantID, checkoutID, providerOrderID)
 		if err != nil {
 			return err
 		}
-		if status != "pending" {
+		if res.Activated || res.Duplicate {
 			return nil
 		}
-		periodEndSQL := "now() + interval '30 days'"
-		if interval == "yearly" {
-			periodEndSQL = "now() + interval '1 year'"
+		if res.CheckoutStatus != "" && res.CheckoutStatus != checkoutStatusPending {
+			return nil
 		}
-		var subscriptionID string
-		if err := tx.QueryRow(ctx, `
-			SELECT id FROM subscriptions WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
-			tenantID).Scan(&subscriptionID); err != nil {
-			return err
-		}
-		var periodStart, periodEnd time.Time
-		if err := tx.QueryRow(ctx, `
-			UPDATE subscriptions
-			SET plan_id=$3, status='active', trial_end=NULL, period_start=now(),
-			    period_end=`+periodEndSQL+`, cancel_at_period_end=false,
-			    dunning_attempts=0, last_dunning_at=NULL,
-			    provider=$4, provider_subscription_id=$5, updated_at=now()
-			WHERE tenant_id=$1 AND id=$2
-			RETURNING period_start, period_end`,
-			tenantID, subscriptionID, planID, "checkout", nullIfEmpty(providerOrderID)).
-			Scan(&periodStart, &periodEnd); err != nil {
-			return err
-		}
-		if trialExtensionDays > 0 {
-			if err := tx.QueryRow(ctx, `
-				UPDATE subscriptions SET period_end = period_end + ($3 || ' days')::interval, updated_at=now()
-				WHERE tenant_id=$1 AND id=$2 RETURNING period_end`,
-				tenantID, subscriptionID, trialExtensionDays).Scan(&periodEnd); err != nil {
-				return err
-			}
-		}
-		cgst, sgst, igst := decimal.Zero, decimal.Zero, decimal.Zero
-		taxTotal := decimal.RequireFromString(taxAmount)
-		if supplyType == "inter" {
-			igst = taxTotal
-		} else {
-			cgst = taxTotal.Div(decimal.NewFromInt(2))
-			sgst = taxTotal.Sub(cgst)
-		}
-		rate := "0"
-		if taxRate != nil {
-			rate = *taxRate
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO subscription_invoices
-				(tenant_id, subscription_id, checkout_id, invoice_number, period_start, period_end,
-				 description, subtotal, tax_total, total, currency, status, paid_at,
-				 tax_rate, cgst_total, sgst_total, igst_total, place_of_supply, supply_type)
-			VALUES ($1,$2,$3,'SAS-'||lpad(nextval('subscription_invoice_seq')::text,6,'0'),
-			        $4,$5,$6,$7,$8,$9,$10,'paid',now(),
-			        $11,$12,$13,$14,$15,$16)`,
-			tenantID, subscriptionID, checkoutID, periodStart, periodEnd,
-			"Sewio "+planName+" subscription", amount, taxAmount, totalAmount, currency,
-			rate, cgst.StringFixed(4), sgst.StringFixed(4), igst.StringFixed(4),
-			placeOfSupply, supplyType); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE subscription_checkouts SET status='paid', completed_at=now()
-			WHERE tenant_id=$1 AND id=$2`, tenantID, checkoutID); err != nil {
-			return err
-		}
-		if couponID != nil {
-			if _, err := tx.Exec(ctx, `
-				UPDATE plan_coupons SET redeemed_count = redeemed_count + 1, updated_at = now()
-				WHERE id = $1`, *couponID); err != nil {
-				return err
-			}
-		}
-		now := time.Now()
-		amountDecimal := decimal.RequireFromString(amount)
-		if crmCouponID != nil {
-			var redemptionID string
-			err := tx.QueryRow(ctx, `
-				SELECT id::text FROM crm_coupon_redemptions
-				WHERE subscription_checkout_id=$1 AND coupon_id=$2
-				ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, checkoutID, *crmCouponID).Scan(&redemptionID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = tx.QueryRow(ctx, `
-					SELECT id::text FROM crm_coupon_redemptions
-					WHERE coupon_id=$1 AND tenant_id=$2 AND redemption_status='applied'
-					ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, *crmCouponID, tenantID).Scan(&redemptionID)
-			}
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			if redemptionID != "" {
-				if err := a.markCRMCouponPaymentTx(ctx, tx, redemptionID, subscriptionID, checkoutID, amountDecimal, now); err != nil {
-					return err
-				}
-			}
-		}
-		couponCodeForAttribution := ""
-		if crmCouponCode != nil {
-			couponCodeForAttribution = *crmCouponCode
-		}
-		if crmCouponID == nil {
-			if err := a.recordAttributedTenantPaymentTx(ctx, tx, tenantID, subscriptionID, amountDecimal, couponCodeForAttribution, now); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO subscription_events (tenant_id, subscription_id, event_type, payload)
-			VALUES ($1,$2,'checkout_paid',$3)`, tenantID, subscriptionID,
-			map[string]any{"checkout_id": checkoutID, "plan_id": planID}); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `
-			INSERT INTO outbox_events (tenant_id, event_key, aggregate_type, aggregate_id, payload)
-			VALUES ($1,'tenant.subscription_changed','tenant',$1,$2)`,
-			tenantID, map[string]any{"checkout_id": checkoutID, "plan_id": planID})
-		return err
+		return invalid("checkout", "CHECKOUT_NOT_ACTIVATABLE", "This checkout cannot be activated.")
 	})
 }

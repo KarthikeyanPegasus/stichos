@@ -46,14 +46,14 @@ func New(cfg config.Config, limiter ratelimit.Limiter, pool *pgxpool.Pool, id *i
 		responseCache = caches[0]
 	}
 	sealer, _ := secrets.New(cfg.IntegrationEncryptionKey)
-	trackingIP := ratelimit.Limiter(ratelimit.NewMemory(trackingIPLimitPerMinute, time.Minute))
-	trackingToken := ratelimit.Limiter(ratelimit.NewMemory(trackingTokenLimitPerMinute, time.Minute))
+	trackingIP := ratelimit.Limiter(ratelimit.NewMemory(trackingIPLimitPerMinute, time.Minute).WithName("tracking_ip"))
+	trackingToken := ratelimit.Limiter(ratelimit.NewMemory(trackingTokenLimitPerMinute, time.Minute).WithName("tracking_token"))
 	if cfg.RedisURL != "" {
 		if redisIP, err := ratelimit.NewRedis(context.Background(), cfg.RedisURL, trackingIPLimitPerMinute, time.Minute); err == nil {
-			trackingIP = redisIP
+			trackingIP = redisIP.WithName("tracking_ip")
 		}
 		if redisToken, err := ratelimit.NewRedis(context.Background(), cfg.RedisURL, trackingTokenLimitPerMinute, time.Minute); err == nil {
-			trackingToken = redisToken
+			trackingToken = redisToken.WithName("tracking_token")
 		}
 	}
 	a := &API{

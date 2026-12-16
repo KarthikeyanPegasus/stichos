@@ -19,9 +19,9 @@ Scope: Phase 3 reliability/observability work on top of Phase 1 (`6fcbb74`) and 
 - Retention cleanup includes `dead_letter` rows; list API remains compatible.
 
 ### 1.3 Pending coupon redemption expiry & quota release
-- New configurable `crm_settings.coupon_pending_redemption_ttl_minutes` (default 1440; validated 1–525600 minutes in CRM Settings API/UI).
+- New configurable `crm_settings.coupon_pending_redemption_ttl_minutes` (default 1440; validated 1-525600 minutes in CRM Settings API/UI).
 - `crm.Worker.ProcessCouponExpiryOnce` runs in the CRM worker cycle, locks abandoned `applied`/`pending` redemptions older than TTL, marks them `expired` with metadata, and atomically decrements `crm_coupons.redemption_count` (idempotent; never negative).
-- Paid/completed redemptions are never selected. If a payment completes after expiry, `markCRMCouponPaymentTx` still honours the already-discounted payment, marks `payment_completed/paid`, restores coupon redemption count, and records attribution/revenue.
+- Paid/completed redemptions are never selected. **Corrected by remediation `remediation/phases-1-3`:** expiry also closes the associated pending checkout (`expired`, reason `coupon_reservation_expired`) and expires pending provider attempts; a late successful payment for an expired/obsolete checkout is never activated and never consumes coupon quota. It transitions the checkout/attempt to `reconciliation_required` and records an open `payment_reconciliations` row for operator refund/reconciliation, leaving invoices/subscription/counters unchanged. See `docs/PHASE_REMEDIATION_REPORT.md` and `docs/FINANCIAL_INTEGRITY_TEST_REPORT.md`.
 
 ### 1.4 Public tracking rate limits
 - Dedicated per-IP (default 600/min) and per-token (default 120/min) limiters protect `GET /api/v1/public/crm/track/open/{token}` and `GET /api/v1/public/crm/track/click/{token}`.
@@ -44,8 +44,8 @@ Scope: Phase 3 reliability/observability work on top of Phase 1 (`6fcbb74`) and 
   - `sewio_crm_webhook_requests_total{provider,result}`
   - `sewio_crm_coupon_redemptions_expired_total`
   - `sewio_worker_runs_total{worker,status}`, `sewio_worker_last_success_timestamp_seconds{worker}`
-- Labels are bounded (no tenant/user/email identifiers).
-- `ops/prometheus/sewio-alerts.yml` provides alert rules for queue backlog, dead letters, staff delivery failure rate, CRM webhook auth/processing failures, send-limit saturation, stale workers and tracking abuse; YAML validated.
+- Labels are bounded (no tenant/user/email identifiers). **Corrected by remediation:** CRM webhook `provider` labels are normalized to a strict allowlist (`mailjet`, `email`, `gateway`, `unknown`) before use in every metric/log field; unauthenticated provider strings cannot create new series. See `docs/SECURITY_REMEDIATION_REPORT.md`.
+- `ops/prometheus/sewio-alerts.yml` provides alert rules for queue backlog, dead letters, staff delivery failure rate, CRM webhook auth/processing failures, send-limit saturation, stale workers and tracking abuse; YAML validated. **Corrected by remediation:** added explicit absent-series per-worker liveness rules with interval-aware `for` windows/startup grace, CRM internal-notification dead-letter alert, per-error worker alert, and `ops/alertmanager/alertmanager.yml` placeholder routing template. `promtool`/`amtool` were not available locally; only YAML syntax/schema validation and alert simulations were performed. See `docs/OBSERVABILITY_READINESS_REPORT.md`.
 
 ### 1.6 Worker correlation IDs
 - `observability.WorkerContext` / `WorkerLogger` / `RecordWorkerRun` provide cycle/job correlation IDs and worker liveness metrics.

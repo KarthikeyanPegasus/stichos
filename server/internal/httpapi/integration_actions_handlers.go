@@ -344,32 +344,87 @@ func (a *API) handlePaymentWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
-	attemptStatus := "pending"
-	if status == "paid" || status == "succeeded" || status == "COMPLETED" || eventType == "checkout.session.completed" || eventType == "payment_link.paid" {
-		attemptStatus = "paid"
+	outcome := subscriptionPaymentOutcome(eventType, status)
+	attemptStatus := map[string]string{"paid": "paid", "failed": "failed", "cancelled": "cancelled", "expired": "expired"}[outcome]
+	if attemptStatus == "" {
+		attemptStatus = "pending"
+	}
+	if subscriptionCheckoutID != nil && *subscriptionCheckoutID != "" {
+		result, eventErr := a.applySubscriptionPaymentEvent(r.Context(), subscriptionPaymentEvent{
+			TenantID: tenantID, AttemptID: attemptID, CheckoutID: *subscriptionCheckoutID,
+			Provider: provider, ProviderOrderID: orderID, EventType: eventType, Status: status,
+			Outcome: outcome,
+			Raw:     map[string]any{"webhook_event": eventType, "provider_status": status, "outcome": outcome},
+		})
+		if eventErr != nil {
+			a.fail(w, r, eventErr)
+			return
+		}
+		if outcome == "paid" && subscriptionInvoiceID != nil {
+			if err := a.billing.MarkInvoicePaid(r.Context(), tenantID, *subscriptionInvoiceID); err != nil {
+				http.Error(w, "subscription invoice settlement failed", http.StatusInternalServerError)
+				return
+			}
+		}
+		if outcome == "paid" && invoiceID != nil {
+			if err := a.settleInvoicePayment(r.Context(), tenantID, attemptID, *invoiceID, provider, orderID); err != nil {
+				http.Error(w, "invoice receipt allocation failed", http.StatusInternalServerError)
+				return
+			}
+		}
+		writeData(w, http.StatusOK, map[string]any{
+			"status": "processed", "checkout_status": result.CheckoutStatus,
+			"activated": result.Activated, "duplicate": result.Duplicate,
+			"reconciliation_required": result.ReconciliationRequired,
+			"reconciliation_id":       result.ReconciliationID,
+		}, nil)
+		return
 	}
 	_, _ = a.pool.Exec(r.Context(), `
 		UPDATE payment_attempts SET status=$3, raw=raw || $4::jsonb, updated_at=now() WHERE id=$1 AND tenant_id=$2`,
 		attemptID, tenantID, attemptStatus, map[string]any{"webhook_event": eventType, "provider_status": status})
-	if attemptStatus == "paid" && subscriptionCheckoutID != nil {
-		if err := a.activateSubscriptionCheckout(r.Context(), tenantID, *subscriptionCheckoutID, orderID); err != nil {
-			http.Error(w, "subscription activation failed", http.StatusInternalServerError)
-			return
-		}
-	}
-	if attemptStatus == "paid" && subscriptionInvoiceID != nil {
+	if outcome == "paid" && subscriptionInvoiceID != nil {
 		if err := a.billing.MarkInvoicePaid(r.Context(), tenantID, *subscriptionInvoiceID); err != nil {
 			http.Error(w, "subscription invoice settlement failed", http.StatusInternalServerError)
 			return
 		}
 	}
-	if attemptStatus == "paid" && invoiceID != nil {
+	if outcome == "paid" && invoiceID != nil {
 		if err := a.settleInvoicePayment(r.Context(), tenantID, attemptID, *invoiceID, provider, orderID); err != nil {
 			http.Error(w, "invoice receipt allocation failed", http.StatusInternalServerError)
 			return
 		}
 	}
-	writeData(w, http.StatusOK, map[string]string{"status": "processed"}, nil)
+	writeData(w, http.StatusOK, map[string]any{"status": "processed"}, nil)
+}
+
+func subscriptionPaymentOutcome(eventType, status string) string {
+	s := strings.ToLower(strings.TrimSpace(status))
+	e := strings.ToLower(strings.TrimSpace(eventType))
+	switch s {
+	case "paid", "succeeded", "completed", "captured":
+		return "paid"
+	case "failed", "failure", "declined", "error":
+		return "failed"
+	case "cancelled", "canceled":
+		return "cancelled"
+	case "expired":
+		return "expired"
+	}
+	switch e {
+	case "checkout.session.completed", "payment_link.paid", "payment_link.fulfilled", "payment.captured":
+		return "paid"
+	}
+	if strings.Contains(e, "failed") || strings.Contains(e, "payment_failed") {
+		return "failed"
+	}
+	if strings.Contains(e, "cancel") {
+		return "cancelled"
+	}
+	if strings.Contains(e, "expired") {
+		return "expired"
+	}
+	return "pending"
 }
 
 func paymentOrderIDFromPayload(provider string, body []byte) string {

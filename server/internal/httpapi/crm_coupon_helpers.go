@@ -86,7 +86,8 @@ func (a *API) checkCRMCoupon(ctx context.Context, q crmQuerier, in crmCouponChec
 		now = time.Now()
 	}
 	query := `
-		SELECT cp.id::text, cp.coupon_campaign_id::text, cp.code, cp.mode, cp.lead_id::text, cp.status,
+		SELECT cp.id::text, cp.coupon_campaign_id::text, cp.code, cp.mode, cp.lead_id::text,
+		       cp.assigned_to_email::text, cp.status,
 		       cp.expires_at, cp.redemption_count,
 		       cc.name, cc.status, cc.discount_type, cc.discount_value::text,
 		       cc.min_purchase_amount::text, cc.max_discount_amount::text,
@@ -101,14 +102,14 @@ func (a *API) checkCRMCoupon(ctx context.Context, q crmQuerier, in crmCouponChec
 	}
 	var couponID, campaignID, couponCode, mode, couponStatus, campaignName, campaignStatus string
 	var discountType, discountValueRaw, discountDuration string
-	var couponLeadID, minPurchaseRaw, maxDiscountRaw *string
+	var couponLeadID, couponAssignedEmail, minPurchaseRaw, maxDiscountRaw *string
 	var couponExpires, startsAt, campaignExpires *time.Time
 	var plansRaw, freqsRaw, segmentsRaw []byte
 	var maxRedemptions, maxPerCustomer *int
 	var newEligible, existingEligible bool
 	var redemptionCount int
 	err := q.QueryRow(ctx, query, code).Scan(
-		&couponID, &campaignID, &couponCode, &mode, &couponLeadID, &couponStatus,
+		&couponID, &campaignID, &couponCode, &mode, &couponLeadID, &couponAssignedEmail, &couponStatus,
 		&couponExpires, &redemptionCount,
 		&campaignName, &campaignStatus, &discountType, &discountValueRaw,
 		&minPurchaseRaw, &maxDiscountRaw, &plansRaw, &freqsRaw,
@@ -166,23 +167,54 @@ func (a *API) checkCRMCoupon(ctx context.Context, q crmQuerier, in crmCouponChec
 		return fail("COUPON_EXPIRED")
 	}
 
-	// Unique coupons are tied to their assigned lead/customer.
-	if mode == "unique" && couponLeadID != nil && *couponLeadID != "" {
-		if in.LeadID != "" && in.LeadID != *couponLeadID {
+	// Unique coupons are bound fail-closed to a stable identity:
+	//   1) the immutable assigned_to_email snapshot captured at generation, or
+	//   2) when that snapshot is blank, an explicit CRM conversion link between
+	//      the assigned lead and the redeeming tenant.
+	// The mutable crm_leads.email is never used to rebind a unique coupon.
+	if mode == "unique" {
+		leadRef := ""
+		if couponLeadID != nil {
+			leadRef = strings.TrimSpace(*couponLeadID)
+		}
+		if in.LeadID != "" && (leadRef == "" || in.LeadID != leadRef) {
 			return fail("ASSIGNED_TO_ANOTHER_CUSTOMER")
 		}
-		if in.Email != "" {
-			var assignedEmail *string
-			_ = q.QueryRow(ctx, `SELECT email::text FROM crm_leads WHERE id=$1`, *couponLeadID).Scan(&assignedEmail)
-			if assignedEmail != nil && strings.TrimSpace(*assignedEmail) != "" &&
-				!strings.EqualFold(strings.TrimSpace(*assignedEmail), strings.TrimSpace(in.Email)) {
+		snapshotEmail := ""
+		if couponAssignedEmail != nil {
+			snapshotEmail = strings.TrimSpace(*couponAssignedEmail)
+		}
+		if snapshotEmail != "" {
+			if strings.TrimSpace(in.Email) == "" {
+				return fail("COUPON_IDENTITY_REQUIRED")
+			}
+			if !strings.EqualFold(snapshotEmail, strings.TrimSpace(in.Email)) {
 				return fail("ASSIGNED_TO_ANOTHER_CUSTOMER")
 			}
-		}
-		if in.TenantID != "" && in.LeadID == "" {
-			var linkedLead *string
-			_ = q.QueryRow(ctx, `SELECT lead_id::text FROM crm_conversions WHERE tenant_id=$1 LIMIT 1`, in.TenantID).Scan(&linkedLead)
-			if linkedLead != nil && *linkedLead != *couponLeadID {
+			if leadRef != "" && in.TenantID != "" && in.LeadID == "" {
+				var linkedLead *string
+				_ = q.QueryRow(ctx, `SELECT lead_id::text FROM crm_conversions WHERE tenant_id=$1 LIMIT 1`, in.TenantID).Scan(&linkedLead)
+				if linkedLead != nil && *linkedLead != "" && *linkedLead != leadRef {
+					return fail("ASSIGNED_TO_ANOTHER_CUSTOMER")
+				}
+			}
+		} else {
+			if leadRef == "" {
+				return fail("ASSIGNED_TO_ANOTHER_CUSTOMER")
+			}
+			if strings.TrimSpace(in.TenantID) == "" {
+				return fail("COUPON_IDENTITY_REQUIRED")
+			}
+			var linked bool
+			if err := q.QueryRow(ctx, `
+				SELECT EXISTS(
+					SELECT 1 FROM crm_conversions WHERE lead_id=$1 AND tenant_id=$2
+				) OR EXISTS(
+					SELECT 1 FROM crm_leads WHERE id=$1 AND conversion_tenant_id=$2
+				)`, leadRef, strings.TrimSpace(in.TenantID)).Scan(&linked); err != nil {
+				return nil, true, err
+			}
+			if !linked {
 				return fail("ASSIGNED_TO_ANOTHER_CUSTOMER")
 			}
 		}
@@ -530,6 +562,9 @@ func (a *API) markCRMCouponPaymentTx(ctx context.Context, tx pgx.Tx, redemptionI
 	if redemptionStatus == "payment_completed" && paymentStatus == "paid" {
 		return nil
 	}
+	if redemptionStatus != "applied" || paymentStatus != "pending" {
+		return invalid("coupon_code", "COUPON_RESERVATION_INVALID", "Coupon redemption is not in an activatable state.")
+	}
 	finalPrice, _ = decimal.NewFromString(finalPriceRaw)
 	revenue := finalPrice
 	if finalPaid.GreaterThan(revenue) {
@@ -548,9 +583,8 @@ func (a *API) markCRMCouponPaymentTx(ctx context.Context, tx pgx.Tx, redemptionI
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE crm_coupons SET redeemed_count=redeemed_count+1,
-			redemption_count=CASE WHEN $2 THEN redemption_count+1 ELSE redemption_count END,
 			status=CASE WHEN mode='unique' THEN 'redeemed' ELSE status END, updated_at=now()
-		WHERE id=$1`, couponID, redemptionStatus == "expired"); err != nil {
+		WHERE id=$1`, couponID); err != nil {
 		return err
 	}
 	// Resolve the CRM lead via redemption, conversion link or signup attribution.
