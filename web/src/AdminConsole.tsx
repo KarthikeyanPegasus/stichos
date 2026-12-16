@@ -3,6 +3,7 @@ import { Me } from "./api";
 import { sewioMark } from "./assets";
 import { Platform } from "./Platform";
 import { Crm } from "./Crm";
+import { NotificationManagement } from "./NotificationManagement";
 
 type Props = {
   me: Me;
@@ -10,7 +11,7 @@ type Props = {
 };
 
 export function AdminConsole({ me, onLogout }: Props) {
-  const [view, setView] = useState<"platform" | "crm">("platform");
+  const [view, setView] = useState<"platform" | "crm" | "notifications">("platform");
   return (
     <div className="admin-shell">
       <header className="admin-topbar">
@@ -24,6 +25,7 @@ export function AdminConsole({ me, onLogout }: Props) {
         <nav className="crm-topnav" aria-label="Super admin sections">
           <button className={view === "platform" ? "active" : ""} onClick={() => setView("platform")}>Platform</button>
           <button className={view === "crm" ? "active" : ""} onClick={() => setView("crm")}>Sales &amp; CRM</button>
+          <button className={view === "notifications" ? "active" : ""} onClick={() => setView("notifications")}>Notification Management</button>
         </nav>
         <div className="admin-topbar-actions">
           <span className="muted small">{me.user.email}</span>
@@ -31,7 +33,7 @@ export function AdminConsole({ me, onLogout }: Props) {
         </div>
       </header>
       <main className="content admin-content">
-        {view === "platform" ? <Platform me={me} /> : <Crm />}
+        {view === "platform" ? <Platform me={me} /> : view === "crm" ? <Crm /> : <NotificationManagement />}
       </main>
     </div>
   );

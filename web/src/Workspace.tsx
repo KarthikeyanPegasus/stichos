@@ -200,6 +200,14 @@ export function Workspace({ me, onLogout }: Props) {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const requested = params.get("page") as Page | null;
+    const valid: Page[] = ["overview", "orders", "quotations", "calendar", "production", "planning", "customers", "inventory", "procurement", "workforce", "machines", "quality", "billing", "notifications", "reports", "documents", "settings"];
+    if (requested && valid.includes(requested)) setPage(requested);
+    if (params.has("page")) window.history.replaceState(null, "", window.location.pathname);
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
     const billing = params.get("billing");
     if (!billing) return;
     if (billing === "success") {

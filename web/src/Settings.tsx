@@ -22,10 +22,11 @@ import { LanguageSettings } from "./LanguageSettings";
 import { TaxRegimeSettings } from "./TaxRegimeSettings";
 import { Support } from "./Support";
 import { loadRazorpayCheckout } from "./razorpay";
+import { NotificationSettings } from "./NotificationSettings";
 
 type SettingsPage = "customers" | "inventory" | "orders" | "production";
 
-export type SettingsSection = "general" | "team" | "workforce" | "operations" | "integrations" | "storefront" | "mcp" | "billing" | "data" | "security" | "compliance" | "support";
+export type SettingsSection = "general" | "team" | "workforce" | "operations" | "integrations" | "notifications" | "storefront" | "mcp" | "billing" | "data" | "security" | "compliance" | "support";
 
 type Props = { me: Me; onNavigate?: (page: SettingsPage) => void; initialSection?: SettingsSection; onSectionHandled?: () => void };
 
@@ -35,6 +36,7 @@ const settingsSections: { key: SettingsSection; label: string; hint: string }[] 
   { key: "workforce", label: "Workforce", hint: "Working hours, holidays and leave" },
   { key: "operations", label: "Operations", hint: "Production defaults and numbering" },
   { key: "integrations", label: "Integrations", hint: "Payments, calendars and notifications" },
+  { key: "notifications", label: "Notifications", hint: "Events, recipients, customer alerts and history" },
   { key: "storefront", label: "Storefront", hint: "Public order page and theme" },
   { key: "mcp", label: "MCP", hint: "Expose Sewio to AI agents" },
   { key: "billing", label: "Plan", hint: "Subscription and usage" },
@@ -112,9 +114,11 @@ export function Settings({ me, onNavigate, initialSection, onSectionHandled }: P
   }, [initialSection]);
 
   const canSupport = me.permissions.includes("support.view");
+  const canNotifications = me.permissions.includes("notifications.view");
   const featureEnabled = (key: string) => me.features?.[key] !== false;
   const visibleSections = settingsSections.filter((item) => {
     if (item.key === "support") return canSupport;
+    if (item.key === "notifications") return canNotifications;
     if (item.key === "workforce") return featureEnabled("module.workforce");
     if (item.key === "storefront") return featureEnabled("module.storefront");
     if (item.key === "integrations") return featureEnabled("module.integrations");
@@ -125,7 +129,7 @@ export function Settings({ me, onNavigate, initialSection, onSectionHandled }: P
 
   useEffect(() => {
     if (!visibleSections.some((item) => item.key === section)) setSection("general");
-  }, [section, canSupport, visibleSections.map((item) => item.key).join(",")]);
+  }, [section, canSupport, canNotifications, visibleSections.map((item) => item.key).join(",")]);
 
   async function load() {
     try {
@@ -813,6 +817,8 @@ export function Settings({ me, onNavigate, initialSection, onSectionHandled }: P
       {section === "workforce" && featureEnabled("module.workforce") && <WorkforceSettings me={me} />}
 
       {section === "integrations" && <IntegrationsSettings me={me} />}
+
+      {section === "notifications" && <NotificationSettings me={me} />}
       {section === "storefront" && <><StorefrontSettings me={me} /><TenantDomainSettings me={me} /></>}
       {section === "mcp" && <MCPSettings me={me} />}
 

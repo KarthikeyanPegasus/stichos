@@ -115,8 +115,10 @@ func main() {
 	for channel := range senders {
 		channels = append(channels, channel)
 	}
-	go notifications.NewWorker(pool, channels...).Run(ctx)
-	go notify.NewDeliveryWorker(pool, senders, sealer).Run(ctx)
+	providerResolver := &notify.ProviderResolver{Pool: pool, Sealer: sealer, Fallback: senders}
+	go notifications.NewWorker(pool, channels...).WithAppURL(cfg.FrontendURL).Run(ctx)
+	go notify.NewDeliveryWorker(pool, senders, sealer).WithResolver(providerResolver).Run(ctx)
+	go notifications.NewQueueWorker(pool, providerResolver, cfg.FrontendURL).Run(ctx)
 	if emailSender, ok := senders["email"]; ok {
 		go notify.NewBuyerEmailWorker(pool, emailSender, cfg.StorefrontURL).Run(ctx)
 	} else {

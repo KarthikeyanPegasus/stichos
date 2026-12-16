@@ -189,6 +189,17 @@ CRM routes live under `/api/v1/platform/crm/*` and require a platform admin
 (`PLATFORM_ADMIN_EMAILS`). Campaign and reminder emails reuse the Mailjet/SMTP
 configuration described below.
 
+The CRM also includes email delivery/open/click tracking, signup attribution
+with first/last-touch and opaque tokens, coupon campaigns with shared/unique
+codes and redemption tracking, engagement scoring and campaign analytics. See
+[`docs/CRM_ENGAGEMENT_COUPONS.md`](docs/CRM_ENGAGEMENT_COUPONS.md) for the
+extension architecture, `CRM_EMAIL_WEBHOOK_SECRET` webhook configuration,
+coupon APIs and deployment steps.
+
+## Notification Management
+
+Super Admin → Notification Management and Organization Settings → Notifications provide a centralized, policy-driven engine for in-app and rich HTML email notifications. Super Admin owns the event registry, mandatory/global policies, versioned responsive HTML templates, provider credentials/branding, limits, delivery monitoring and suppressions. Organization Admins own organization event settings, role-based and individual recipients, independent customer-notification settings and permitted template customization within their tenant. Business modules only emit `outbox_events`; retries, exponential backoff, idempotency, dead-letter handling and delivery audit happen in background workers. See [`docs/NOTIFICATION_MANAGEMENT.md`](docs/NOTIFICATION_MANAGEMENT.md) for schema, endpoints, event registry, precedence rules, security boundaries, tests and known limitations.
+
 ## Security and tenancy baseline
 
 - Tenant ID is derived from the authenticated session's active membership, never from request input. Every tenant query includes `tenant_id`.

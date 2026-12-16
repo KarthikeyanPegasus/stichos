@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,8 @@ type notification struct {
 	Title      string     `json:"title"`
 	Body       string     `json:"body"`
 	Priority   string     `json:"priority"`
+	Category   *string    `json:"category,omitempty"`
+	Link       *string    `json:"link,omitempty"`
 	ReadAt     *time.Time `json:"read_at,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 }
@@ -27,11 +30,25 @@ func (a *API) handleListNotifications(w http.ResponseWriter, r *http.Request, p 
 		return
 	}
 	unread := r.URL.Query().Get("unread") == "true"
+	category := strings.TrimSpace(r.URL.Query().Get("category"))
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit < 1 || limit > 200 {
+		limit = 50
+	}
+	offset := (page - 1) * limit
 	rows, err := a.pool.Query(r.Context(), `
-		SELECT id, event_key, entity_type, entity_id, title, body, priority, read_at, created_at
+		SELECT id, event_key, entity_type, entity_id, title, body, priority, category, link, read_at, created_at
 		FROM notifications
-		WHERE tenant_id=$1 AND recipient_user_id=$2 AND (NOT $3 OR read_at IS NULL)
-		ORDER BY created_at DESC LIMIT 100`, p.ActiveTenant.ID, p.User.ID, unread)
+		WHERE tenant_id=$1 AND recipient_user_id=$2 AND delivered_in_app=TRUE
+		  AND (NOT $3 OR read_at IS NULL)
+		  AND ($4 = '' OR category = $4)
+		ORDER BY created_at DESC
+		LIMIT $5 OFFSET $6`,
+		p.ActiveTenant.ID, p.User.ID, unread, category, limit, offset)
 	if err != nil {
 		a.fail(w, r, err)
 		return
@@ -41,18 +58,27 @@ func (a *API) handleListNotifications(w http.ResponseWriter, r *http.Request, p 
 	for rows.Next() {
 		var n notification
 		if err := rows.Scan(&n.ID, &n.EventKey, &n.EntityType, &n.EntityID, &n.Title, &n.Body,
-			&n.Priority, &n.ReadAt, &n.CreatedAt); err != nil {
+			&n.Priority, &n.Category, &n.Link, &n.ReadAt, &n.CreatedAt); err != nil {
 			a.fail(w, r, err)
 			return
 		}
 		out = append(out, n)
 	}
-	var unreadCount int
+	if err := rows.Err(); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	var unreadCount, total int
 	_ = a.pool.QueryRow(r.Context(), `
-		SELECT count(*) FROM notifications
-		WHERE tenant_id=$1 AND recipient_user_id=$2 AND read_at IS NULL`,
-		p.ActiveTenant.ID, p.User.ID).Scan(&unreadCount)
-	writeData(w, http.StatusOK, out, map[string]any{"unread_count": unreadCount})
+		SELECT count(*) FILTER (WHERE read_at IS NULL), count(*)
+		FROM notifications
+		WHERE tenant_id=$1 AND recipient_user_id=$2 AND delivered_in_app=TRUE
+		  AND ($3 = '' OR category = $3)`,
+		p.ActiveTenant.ID, p.User.ID, category).Scan(&unreadCount, &total)
+	writeData(w, http.StatusOK, out, map[string]any{
+		"unread_count": unreadCount, "total": total, "page": page, "limit": limit,
+		"has_more": offset+len(out) < total,
+	})
 }
 
 func (a *API) handleMarkNotificationRead(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -66,15 +92,22 @@ func (a *API) handleMarkNotificationRead(w http.ResponseWriter, r *http.Request,
 	}
 	tag, err := a.pool.Exec(r.Context(), `
 		UPDATE notifications SET read_at=now()
-		WHERE tenant_id=$1 AND recipient_user_id=$2 AND id=$3 AND read_at IS NULL`,
+		WHERE tenant_id=$1 AND recipient_user_id=$2 AND id=$3 AND delivered_in_app=TRUE AND read_at IS NULL`,
 		p.ActiveTenant.ID, p.User.ID, id)
 	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
 	if tag.RowsAffected() == 0 {
-		a.fail(w, r, errNotFound)
-		return
+		// Marking an already-read notification is idempotent for the owner.
+		var exists bool
+		if err := a.pool.QueryRow(r.Context(), `
+			SELECT EXISTS(SELECT 1 FROM notifications
+			WHERE tenant_id=$1 AND recipient_user_id=$2 AND id=$3 AND delivered_in_app=TRUE)`,
+			p.ActiveTenant.ID, p.User.ID, id).Scan(&exists); err != nil || !exists {
+			a.fail(w, r, errNotFound)
+			return
+		}
 	}
 	writeData(w, http.StatusOK, map[string]any{"status": "read"}, nil)
 }
@@ -85,7 +118,7 @@ func (a *API) handleMarkAllNotificationsRead(w http.ResponseWriter, r *http.Requ
 	}
 	_, err := a.pool.Exec(r.Context(), `
 		UPDATE notifications SET read_at=now()
-		WHERE tenant_id=$1 AND recipient_user_id=$2 AND read_at IS NULL`,
+		WHERE tenant_id=$1 AND recipient_user_id=$2 AND delivered_in_app=TRUE AND read_at IS NULL`,
 		p.ActiveTenant.ID, p.User.ID)
 	if err != nil {
 		a.fail(w, r, err)
@@ -131,8 +164,6 @@ func (a *API) handleListNotificationPreferences(w http.ResponseWriter, r *http.R
 		a.fail(w, r, err)
 		return
 	}
-	// Return the effective preference set, filling sensible defaults (in-app
-	// enabled, email/digest off) for event groups the user has not customised.
 	out := make([]notificationPreference, 0, len(defaultNotificationGroups)+len(saved))
 	seen := map[string]bool{}
 	for _, group := range defaultNotificationGroups {
@@ -161,7 +192,7 @@ func (a *API) handleSetNotificationPreference(w http.ResponseWriter, r *http.Req
 		return
 	}
 	req.EventGroup = strings.TrimSpace(req.EventGroup)
-	if req.EventGroup == "" {
+	if req.EventGroup == "" || len(req.EventGroup) > 60 {
 		a.fail(w, r, invalid("event_group", "REQUIRED", "Event group is required."))
 		return
 	}
@@ -221,7 +252,8 @@ func (a *API) handleSetNotificationRule(w http.ResponseWriter, r *http.Request, 
 		a.fail(w, r, err)
 		return
 	}
-	if strings.TrimSpace(req.EventKey) == "" {
+	req.EventKey = strings.TrimSpace(req.EventKey)
+	if req.EventKey == "" || len(req.EventKey) > 120 {
 		a.fail(w, r, invalid("event_key", "REQUIRED", "Event key is required."))
 		return
 	}
@@ -231,8 +263,33 @@ func (a *API) handleSetNotificationRule(w http.ResponseWriter, r *http.Request, 
 	if req.Channels == nil {
 		req.Channels = []string{"in_app"}
 	}
+	// Mandatory/globally-disabled events cannot be overridden via the legacy
+	// rule endpoint either.
+	def, err := notificationsLoadEvent(r, a, req.EventKey)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if !def.Enabled {
+		a.fail(w, r, invalid("event_key", "GLOBAL_DISABLED", "This notification event is disabled globally."))
+		return
+	}
+	if def.Mandatory && !req.Enabled {
+		a.fail(w, r, invalid("enabled", "MANDATORY", "This notification is mandatory and cannot be disabled."))
+		return
+	}
+	if !def.OrgCustomizable && def.Registered {
+		a.fail(w, r, invalid("event_key", "LOCKED", "This notification is controlled by the global policy."))
+		return
+	}
 	channels, _ := json.Marshal(req.Channels)
-	_, err := a.pool.Exec(r.Context(), `
+	var oldJSON []byte
+	oldEnabled := true
+	var oldChannels []byte
+	_ = a.pool.QueryRow(r.Context(), `SELECT enabled, channels FROM notification_rules WHERE tenant_id=$1 AND event_key=$2`,
+		p.ActiveTenant.ID, req.EventKey).Scan(&oldEnabled, &oldChannels)
+	oldJSON, _ = json.Marshal(map[string]any{"enabled": oldEnabled, "channels": json.RawMessage(oldChannels), "priority": req.Priority})
+	_, err = a.pool.Exec(r.Context(), `
 		INSERT INTO notification_rules (tenant_id, event_key, enabled, channels, priority)
 		VALUES ($1,$2,$3,$4,$5)
 		ON CONFLICT (tenant_id, event_key)
@@ -243,6 +300,8 @@ func (a *API) handleSetNotificationRule(w http.ResponseWriter, r *http.Request, 
 		a.fail(w, r, err)
 		return
 	}
+	a.recordNotificationAudit(r, p, "notification.rule_updated", "notification_rule", req.EventKey, oldJSON,
+		map[string]any{"enabled": req.Enabled, "channels": req.Channels, "priority": req.Priority})
 	writeData(w, http.StatusOK, req, nil)
 }
 
@@ -301,5 +360,6 @@ func (a *API) handleRetryNotificationDelivery(w http.ResponseWriter, r *http.Req
 		a.fail(w, r, errNotFound)
 		return
 	}
+	a.recordNotificationAudit(r, p, "notification.delivery_retried", "notification_delivery", id, nil, map[string]any{"status": "queued"})
 	writeData(w, http.StatusOK, map[string]string{"status": "queued"}, nil)
 }

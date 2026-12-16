@@ -16,6 +16,7 @@ type DeliveryWorker struct {
 	pool        *pgxpool.Pool
 	senders     map[string]Sender
 	sealer      *secrets.Sealer
+	resolver    *ProviderResolver
 	maxAttempts int
 	interval    time.Duration
 }
@@ -26,6 +27,13 @@ func NewDeliveryWorker(pool *pgxpool.Pool, senders map[string]Sender, sealers ..
 		sealer = sealers[0]
 	}
 	return &DeliveryWorker{pool: pool, senders: senders, sealer: sealer, maxAttempts: 5, interval: 10 * time.Second}
+}
+
+// WithResolver uses Super Admin provider configuration before the static
+// environment sender map while preserving tenant integrations for SMS/WhatsApp.
+func (w *DeliveryWorker) WithResolver(resolver *ProviderResolver) *DeliveryWorker {
+	w.resolver = resolver
+	return w
 }
 
 func (w *DeliveryWorker) Run(ctx context.Context) {
@@ -47,6 +55,7 @@ type deliveryRow struct {
 	id, tenantID, notificationID, recipientUserID, channel, destination, idempotencyKey string
 	attempts                                                                            int
 	title, body                                                                         string
+	renderedSubject, renderedHTML, renderedText                                         *string
 }
 
 func (w *DeliveryWorker) ProcessOnce(ctx context.Context) error {
@@ -57,7 +66,8 @@ func (w *DeliveryWorker) ProcessOnce(ctx context.Context) error {
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	rows, err := tx.Query(ctx, `
 		SELECT d.id, d.tenant_id, d.notification_id, d.recipient_user_id, d.channel,
-		       d.destination_ref, d.idempotency_key, d.attempts, n.title, n.body
+		       d.destination_ref, d.idempotency_key, d.attempts, n.title, n.body,
+		       d.rendered_subject, d.rendered_html, d.rendered_text
 		FROM notification_deliveries d
 		JOIN notifications n ON n.id = d.notification_id AND n.tenant_id = d.tenant_id
 		WHERE d.status IN ('queued','processing') AND d.next_attempt_at <= now()
@@ -71,7 +81,8 @@ func (w *DeliveryWorker) ProcessOnce(ctx context.Context) error {
 	for rows.Next() {
 		var d deliveryRow
 		if err := rows.Scan(&d.id, &d.tenantID, &d.notificationID, &d.recipientUserID,
-			&d.channel, &d.destination, &d.idempotencyKey, &d.attempts, &d.title, &d.body); err != nil {
+			&d.channel, &d.destination, &d.idempotencyKey, &d.attempts, &d.title, &d.body,
+			&d.renderedSubject, &d.renderedHTML, &d.renderedText); err != nil {
 			rows.Close()
 			return err
 		}
@@ -99,9 +110,23 @@ func (w *DeliveryWorker) ProcessOnce(ctx context.Context) error {
 			_ = w.fail(ctx, d, "provider_not_configured", fmt.Errorf("%s provider is not configured", d.channel))
 			continue
 		}
-		messageID, err := sender.Send(ctx, Message{
-			To: d.destination, Subject: d.title, Body: d.body, Reference: d.idempotencyKey,
+		subject := d.title
+		if d.renderedSubject != nil && *d.renderedSubject != "" {
+			subject = *d.renderedSubject
+		}
+		body := d.body
+		htmlBody := ""
+		if d.renderedHTML != nil && *d.renderedHTML != "" {
+			htmlBody = *d.renderedHTML
+		}
+		if d.renderedText != nil && *d.renderedText != "" {
+			body = *d.renderedText
+		}
+		sendCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		messageID, err := sender.Send(sendCtx, Message{
+			To: d.destination, Subject: subject, Body: body, HTMLBody: htmlBody, Reference: d.idempotencyKey,
 		})
+		cancel()
 		if err != nil {
 			_ = w.retry(ctx, d, err)
 			continue
@@ -113,6 +138,10 @@ func (w *DeliveryWorker) ProcessOnce(ctx context.Context) error {
 			WHERE id=$1`, d.id, sender.Channel(), messageID); err != nil {
 			return err
 		}
+		_, _ = w.pool.Exec(ctx, `
+			INSERT INTO notification_delivery_attempts
+				(delivery_id, attempt, status, provider, provider_message_id)
+			VALUES ($1,$2,'sent',$3,$4)`, d.id, d.attempts+1, sender.Channel(), messageID)
 	}
 	return nil
 }
@@ -153,6 +182,19 @@ func (w *DeliveryWorker) senderFor(ctx context.Context, d deliveryRow) Sender {
 			}
 		}
 	}
+	if w.resolver != nil {
+		if sender := w.resolver.Sender(ctx, d.tenantID, d.channel); sender != nil {
+			return sender
+		}
+		// A resolver is authoritative when configured: do not bypass disabled
+		// provider configuration through the process fallback.
+		if w.resolver.Pool != nil {
+			var count int
+			if err := w.resolver.Pool.QueryRow(ctx, `SELECT count(*) FROM notification_provider_configs`).Scan(&count); err == nil && count > 0 {
+				return nil
+			}
+		}
+	}
 	if sender, ok := w.senders[d.channel]; ok {
 		return sender
 	}
@@ -165,11 +207,22 @@ func (w *DeliveryWorker) retry(ctx context.Context, d deliveryRow, sendErr error
 	if len(detail) > 500 {
 		detail = detail[:500]
 	}
-	if attempts >= w.maxAttempts {
+	code := "delivery_retry"
+	if IsPermanent(sendErr) || attempts >= w.maxAttempts {
+		code = "delivery_failed"
+		if IsPermanent(sendErr) {
+			code = "permanent_failure"
+		}
 		_, err := w.pool.Exec(ctx, `
 			UPDATE notification_deliveries
-			SET status='failed', error_code='delivery_failed', error_detail_redacted=$2, updated_at=now()
-			WHERE id=$1`, d.id, detail)
+			SET status='failed', error_code=$2, error_detail_redacted=$3, updated_at=now()
+			WHERE id=$1`, d.id, code, detail)
+		if err == nil {
+			_, _ = w.pool.Exec(ctx, `
+				INSERT INTO notification_delivery_attempts
+					(delivery_id, attempt, status, provider, error_code, error_detail_redacted)
+				VALUES ($1,$2,'failed',$3,$4,$5)`, d.id, attempts, d.channel, code, detail)
+		}
 		return err
 	}
 	backoff := time.Minute << uint(attempts)
@@ -181,6 +234,12 @@ func (w *DeliveryWorker) retry(ctx context.Context, d deliveryRow, sendErr error
 		SET status='queued', next_attempt_at=now()+$2::interval,
 		    error_code='delivery_retry', error_detail_redacted=$3, updated_at=now()
 		WHERE id=$1`, d.id, fmt.Sprintf("%d seconds", int(backoff.Seconds())), detail)
+	if err == nil {
+		_, _ = w.pool.Exec(ctx, `
+			INSERT INTO notification_delivery_attempts
+				(delivery_id, attempt, status, provider, error_code, error_detail_redacted)
+			VALUES ($1,$2,'retry',$3,'delivery_retry',$4)`, d.id, attempts, d.channel, detail)
+	}
 	return err
 }
 
@@ -193,5 +252,11 @@ func (w *DeliveryWorker) fail(ctx context.Context, d deliveryRow, code string, s
 		UPDATE notification_deliveries
 		SET status='failed', error_code=$2, error_detail_redacted=$3, updated_at=now()
 		WHERE id=$1`, d.id, code, detail)
+	if err == nil {
+		_, _ = w.pool.Exec(ctx, `
+			INSERT INTO notification_delivery_attempts
+				(delivery_id, attempt, status, provider, error_code, error_detail_redacted)
+			VALUES ($1,$2,'failed',$3,$4,$5)`, d.id, d.attempts+1, d.channel, code, detail)
+	}
 	return err
 }

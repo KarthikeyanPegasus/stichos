@@ -1079,7 +1079,8 @@ export const qualityApi = {
 
 export type Notification = {
   id: string; event_key: string; entity_type?: string; entity_id?: string;
-  title: string; body: string; priority: string; read_at?: string; created_at: string;
+  title: string; body: string; priority: string; category?: string; link?: string;
+  read_at?: string; created_at: string;
 };
 export type NotificationPreference = { event_group: string; in_app: boolean; email: boolean; digest: boolean };
 export type NotificationRule = { id?: string; event_key: string; enabled: boolean; channels: string[]; priority: string };
@@ -3424,3 +3425,63 @@ export const crmApi = {
 export async function crmLeadImportUpload(file: File) {
   return crmApi.uploadImport(file);
 }
+
+export type NotificationAdminRecord = Record<string, any>;
+
+export const notificationManagementApi = {
+  overview: () => request<NotificationAdminRecord>("/api/v1/platform/notifications/overview"),
+  events: () => listRequest<NotificationAdminRecord>("/api/v1/platform/notifications/events"),
+  createEvent: (input: NotificationAdminRecord) =>
+    request<NotificationAdminRecord>("/api/v1/platform/notifications/events", { method: "POST", body: JSON.stringify(input) }),
+  updateEvent: (key: string, input: NotificationAdminRecord) =>
+    request<NotificationAdminRecord>(`/api/v1/platform/notifications/events/${encodeURIComponent(key)}`, { method: "PATCH", body: JSON.stringify(input) }),
+  templates: () => listRequest<NotificationAdminRecord>("/api/v1/platform/notifications/templates"),
+  createTemplate: (input: NotificationAdminRecord) =>
+    request<NotificationAdminRecord>("/api/v1/platform/notifications/templates", { method: "POST", body: JSON.stringify(input) }),
+  template: (id: string) => request<NotificationAdminRecord>(`/api/v1/platform/notifications/templates/${id}`),
+  updateTemplate: (id: string, input: NotificationAdminRecord) =>
+    request<NotificationAdminRecord>(`/api/v1/platform/notifications/templates/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  duplicateTemplate: (id: string, input: NotificationAdminRecord = {}) =>
+    request<NotificationAdminRecord>(`/api/v1/platform/notifications/templates/${id}/duplicate`, { method: "POST", body: JSON.stringify(input) }),
+  activateTemplate: (id: string) =>
+    request<NotificationAdminRecord>(`/api/v1/platform/notifications/templates/${id}/activate`, { method: "POST", body: "{}" }),
+  previewTemplate: (id: string, input: NotificationAdminRecord = {}) =>
+    request<NotificationAdminRecord>(`/api/v1/platform/notifications/templates/${id}/preview`, { method: "POST", body: JSON.stringify(input) }),
+  testTemplate: (id: string, input: NotificationAdminRecord) =>
+    request<NotificationAdminRecord>(`/api/v1/platform/notifications/templates/${id}/test`, { method: "POST", body: JSON.stringify(input) }),
+  templateVersions: (id: string) => listRequest<NotificationAdminRecord>(`/api/v1/platform/notifications/templates/${id}/versions`),
+  settings: () => request<NotificationAdminRecord>("/api/v1/platform/notifications/settings"),
+  saveSettings: (input: NotificationAdminRecord) =>
+    request<NotificationAdminRecord>("/api/v1/platform/notifications/settings", { method: "PUT", body: JSON.stringify(input) }),
+  testProvider: (to: string) =>
+    request<NotificationAdminRecord>("/api/v1/platform/notifications/provider/test", { method: "POST", body: JSON.stringify({ to }) }),
+  deliveries: (query = "") => listRequest<NotificationAdminRecord>(`/api/v1/platform/notifications/deliveries${query ? `?${query}` : ""}`),
+  retryDelivery: (id: string) =>
+    request<NotificationAdminRecord>(`/api/v1/platform/notifications/deliveries/${id}/retry`, { method: "POST", body: "{}" }),
+  organizations: () => listRequest<NotificationAdminRecord>("/api/v1/platform/notifications/organizations"),
+  organizationDetail: (id: string) => request<NotificationAdminRecord>(`/api/v1/platform/notifications/organizations/${id}`),
+  analytics: () => request<NotificationAdminRecord>("/api/v1/platform/notifications/analytics"),
+  audit: (query = "") => listRequest<NotificationAdminRecord>(`/api/v1/platform/notifications/audit${query ? `?${query}` : ""}`),
+  suppressions: () => listRequest<NotificationAdminRecord>("/api/v1/platform/notifications/suppressions"),
+  createSuppression: (input: NotificationAdminRecord) =>
+    request<NotificationAdminRecord>("/api/v1/platform/notifications/suppressions", { method: "POST", body: JSON.stringify(input) }),
+  deleteSuppression: (id: string) =>
+    request<void>(`/api/v1/platform/notifications/suppressions/${id}`, { method: "DELETE" }),
+};
+
+export const organizationNotificationApi = {
+  get: () => request<NotificationAdminRecord>("/api/v1/settings/notifications"),
+  updateEvent: (key: string, input: NotificationAdminRecord) =>
+    request<NotificationAdminRecord>(`/api/v1/settings/notifications/events/${encodeURIComponent(key)}`, { method: "PUT", body: JSON.stringify(input) }),
+  updateCustomer: (key: string, input: NotificationAdminRecord) =>
+    request<NotificationAdminRecord>(`/api/v1/settings/notifications/customer/${encodeURIComponent(key)}`, { method: "PUT", body: JSON.stringify(input) }),
+  updateTemplate: (key: string, input: NotificationAdminRecord) =>
+    request<NotificationAdminRecord>(`/api/v1/settings/notifications/events/${encodeURIComponent(key)}/template`, { method: "PUT", body: JSON.stringify(input) }),
+  resetTemplate: (key: string) =>
+    request<NotificationAdminRecord>(`/api/v1/settings/notifications/events/${encodeURIComponent(key)}/template`, { method: "DELETE" }),
+  preview: (key: string, input: NotificationAdminRecord = {}) =>
+    request<NotificationAdminRecord>(`/api/v1/settings/notifications/preview/${encodeURIComponent(key)}`, { method: "POST", body: JSON.stringify(input) }),
+  history: (query = "") => listRequest<NotificationAdminRecord>(`/api/v1/settings/notifications/history${query ? `?${query}` : ""}`),
+  retryHistory: (id: string) =>
+    request<NotificationAdminRecord>(`/api/v1/settings/notifications/history/${id}/retry`, { method: "POST", body: "{}" }),
+};

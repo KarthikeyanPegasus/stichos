@@ -9668,6 +9668,233 @@ paths:
           description: Forbidden
         '404':
           description: Not found
+  # Notification management endpoints
+  "/settings/notifications":
+    get:
+      summary: Get organization notification configuration
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/settings/notifications/events/{key}":
+    put:
+      summary: Update organization notification event settings
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/settings/notifications/events/{key}/template":
+    put:
+      summary: Customize organization notification template
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+    delete:
+      summary: Reset organization notification template
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/settings/notifications/customer/{key}":
+    put:
+      summary: Update organization customer notification setting
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/settings/notifications/preview/{key}":
+    post:
+      summary: Preview organization notification email
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/settings/notifications/history":
+    get:
+      summary: List organization notification history
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/settings/notifications/history/{id}/retry":
+    post:
+      summary: Retry organization notification delivery
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/overview":
+    get:
+      summary: Notification management overview
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/events":
+    get:
+      summary: List notification registry events
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+    post:
+      summary: Create notification registry event
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/events/{key}":
+    patch:
+      summary: Update notification event and global policy
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/templates":
+    get:
+      summary: List notification email templates
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+    post:
+      summary: Create notification email template
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/templates/{id}":
+    get:
+      summary: Get notification email template
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+    patch:
+      summary: Update notification email template
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/templates/{id}/duplicate":
+    post:
+      summary: Duplicate notification email template
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/templates/{id}/activate":
+    post:
+      summary: Activate notification email template
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/templates/{id}/preview":
+    post:
+      summary: Preview notification email template
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/templates/{id}/test":
+    post:
+      summary: Send test notification email template
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/templates/{id}/versions":
+    get:
+      summary: List notification template versions
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/settings":
+    get:
+      summary: Get global notification provider, branding and delivery settings
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+    put:
+      summary: Update global notification provider, branding and delivery settings
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/provider/test":
+    post:
+      summary: Send test email through configured notification provider
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/deliveries":
+    get:
+      summary: List all notification deliveries and failures
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/deliveries/{id}/retry":
+    post:
+      summary: Retry any notification delivery
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/organizations":
+    get:
+      summary: List organization notification configurations
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/organizations/{tenantID}":
+    get:
+      summary: Inspect one organization notification configuration
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/analytics":
+    get:
+      summary: Notification analytics
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/audit":
+    get:
+      summary: Notification configuration audit history
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/suppressions":
+    get:
+      summary: List notification suppressions
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+    post:
+      summary: Add notification suppression
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/suppressions/{id}":
+    delete:
+      summary: Remove notification suppression
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+
 components:
   securitySchemes:
     bearerAuth:

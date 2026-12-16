@@ -3,22 +3,28 @@ package notify
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"time"
 )
 
 // Message is one outbound notification payload.
 type Message struct {
-	To        string
-	Subject   string
-	Body      string
-	Reference string
-	From      string
+	To             string
+	Subject        string
+	Body           string
+	HTMLBody       string
+	Reference      string
+	From           string
+	ReplyTo        string
+	UnsubscribeURL string
 }
 
 // Sender is a notification channel provider adapter.
@@ -28,14 +34,19 @@ type Sender interface {
 }
 
 type EmailSMTP struct {
-	Host string
-	Port string
-	User string
-	Pass string
-	From string
+	Host     string
+	Port     string
+	User     string
+	Pass     string
+	From     string
+	FromName string
 }
 
 func (e *EmailSMTP) Channel() string { return "email" }
+
+func sanitizeHeader(value string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(value)
+}
 
 func (e *EmailSMTP) Send(ctx context.Context, message Message) (string, error) {
 	if e.Host == "" || e.From == "" {
@@ -45,21 +56,54 @@ func (e *EmailSMTP) Send(ctx context.Context, message Message) (string, error) {
 	if port == "" {
 		port = "587"
 	}
-	subject := strings.NewReplacer("\r", " ", "\n", " ").Replace(message.Subject)
+	subject := sanitizeHeader(message.Subject)
 	headerFrom := e.From
+	if name := strings.TrimSpace(e.FromName); name != "" {
+		headerFrom = mime.QEncoding.Encode("utf-8", sanitizeHeader(name)) + " <" + e.From + ">"
+	}
 	if strings.TrimSpace(message.From) != "" {
-		headerFrom = message.From
+		headerFrom = sanitizeHeader(message.From)
 	}
 	headers := []string{
 		"From: " + headerFrom,
-		"To: " + message.To,
+		"To: " + sanitizeHeader(message.To),
 		"Subject: " + subject,
 		"MIME-Version: 1.0",
-		"Content-Type: text/plain; charset=UTF-8",
 		"Date: " + time.Now().Format(time.RFC1123Z),
-		"Message-ID: <" + message.Reference + "@sewio.local>",
+		"Message-ID: <" + sanitizeHeader(message.Reference) + "@sewio.local>",
 	}
-	body := strings.Join(headers, "\r\n") + "\r\n\r\n" + message.Body
+	if message.ReplyTo != "" {
+		headers = append(headers, "Reply-To: "+sanitizeHeader(message.ReplyTo))
+	}
+	if message.UnsubscribeURL != "" {
+		headers = append(headers, "List-Unsubscribe: <"+sanitizeHeader(message.UnsubscribeURL)+">")
+	}
+	var body string
+	if strings.TrimSpace(message.HTMLBody) == "" {
+		headers = append(headers, "Content-Type: text/plain; charset=UTF-8")
+		body = strings.Join(headers, "\r\n") + "\r\n\r\n" + message.Body
+	} else {
+		boundary := fmt.Sprintf("sewio-%d", time.Now().UnixNano())
+		headers = append(headers, "Content-Type: multipart/alternative; boundary=\""+boundary+"\"")
+		encode := func(value string) string {
+			encoded := base64.StdEncoding.EncodeToString([]byte(value))
+			var lines []string
+			for len(encoded) > 76 {
+				lines = append(lines, encoded[:76])
+				encoded = encoded[76:]
+			}
+			lines = append(lines, encoded)
+			return strings.Join(lines, "\r\n")
+		}
+		text := message.Body
+		if strings.TrimSpace(text) == "" {
+			text = message.Subject
+		}
+		body = strings.Join(headers, "\r\n") + "\r\n\r\n" +
+			"--" + boundary + "\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + encode(text) + "\r\n" +
+			"--" + boundary + "\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n" + encode(message.HTMLBody) + "\r\n" +
+			"--" + boundary + "--\r\n"
+	}
 	var auth smtp.Auth
 	if e.User != "" {
 		auth = smtp.PlainAuth("", e.User, e.Pass, e.Host)
@@ -79,10 +123,59 @@ func (e *EmailSMTP) Send(ctx context.Context, message Message) (string, error) {
 	}
 }
 
+// IsPermanent reports whether a provider error is unlikely to succeed on
+// retry (for example an SMTP 5xx rejection or an invalid destination).
+func IsPermanent(err error) bool {
+	if err == nil {
+		return false
+	}
+	var protoErr *textproto.Error
+	if ok := asTextprotoError(err, &protoErr); ok {
+		return protoErr.Code >= 500 && protoErr.Code != 530
+	}
+	var perm *PermanentError
+	return asPermanent(err, &perm)
+}
+
+// PermanentError marks a delivery failure that must not be retried.
+type PermanentError struct{ Err error }
+
+func (e *PermanentError) Error() string { return e.Err.Error() }
+func (e *PermanentError) Unwrap() error { return e.Err }
+
+func asPermanent(err error, target **PermanentError) bool {
+	for err != nil {
+		if value, ok := err.(*PermanentError); ok {
+			*target = value
+			return true
+		}
+		type unwrapper interface{ Unwrap() error }
+		next, ok := err.(unwrapper)
+		if !ok {
+			return false
+		}
+		err = next.Unwrap()
+	}
+	return false
+}
+
+func asTextprotoError(err error, target **textproto.Error) bool {
+	for err != nil {
+		if value, ok := err.(*textproto.Error); ok {
+			*target = value
+			return true
+		}
+		type unwrapper interface{ Unwrap() error }
+		next, ok := err.(unwrapper)
+		if !ok {
+			return false
+		}
+		err = next.Unwrap()
+	}
+	return false
+}
+
 // EmailMailjet sends transactional email through the Mailjet Email API v3.1.
-// Authentication uses HTTP Basic auth with the API key as the username and the
-// API secret as the password, as documented at
-// https://dev.mailjet.com/docs/email-api/email-api-overview/authentication.
 type EmailMailjet struct {
 	APIKey    string
 	APISecret string
@@ -120,6 +213,12 @@ func (e *EmailMailjet) Send(ctx context.Context, message Message) (string, error
 		"To":       []map[string]string{{"Email": message.To}},
 		"Subject":  message.Subject,
 		"TextPart": message.Body,
+	}
+	if message.HTMLBody != "" {
+		entry["HTMLPart"] = message.HTMLBody
+	}
+	if message.ReplyTo != "" {
+		entry["ReplyTo"] = map[string]string{"Email": message.ReplyTo}
 	}
 	if message.Reference != "" {
 		entry["CustomID"] = message.Reference
@@ -186,9 +285,7 @@ func (e *EmailMailjet) Send(ctx context.Context, message Message) (string, error
 	return message.Reference, nil
 }
 
-// Webhook is a generic HTTP adapter used for SMS and WhatsApp providers. The
-// JSON contract is {to, subject, message, reference}; configure a vendor proxy
-// when a provider requires a different payload.
+// Webhook is a generic HTTP adapter used for SMS and WhatsApp providers.
 type Webhook struct {
 	Name    string
 	URL     string
@@ -209,7 +306,8 @@ func (w *Webhook) Send(ctx context.Context, message Message) (string, error) {
 		return "", fmt.Errorf("%s provider is not configured", w.channel)
 	}
 	payload, _ := json.Marshal(map[string]string{
-		"to": message.To, "subject": message.Subject, "message": message.Body, "reference": message.Reference,
+		"to": message.To, "subject": message.Subject, "message": message.Body,
+		"html": message.HTMLBody, "reference": message.Reference,
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.URL, bytes.NewReader(payload))
 	if err != nil {
@@ -226,6 +324,9 @@ func (w *Webhook) Send(ctx context.Context, message Message) (string, error) {
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429 {
+			return "", &PermanentError{Err: fmt.Errorf("%s provider returned status %d", w.channel, resp.StatusCode)}
+		}
 		return "", fmt.Errorf("%s provider returned status %d", w.channel, resp.StatusCode)
 	}
 	if id := resp.Header.Get("X-Message-ID"); id != "" {
@@ -276,6 +377,9 @@ func (w *WhatsAppCloud) Send(ctx context.Context, message Message) (string, erro
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429 {
+			return "", &PermanentError{Err: fmt.Errorf("whatsapp provider returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))}
+		}
 		return "", fmt.Errorf("whatsapp provider returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var parsed struct {
