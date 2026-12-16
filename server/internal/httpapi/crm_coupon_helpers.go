@@ -476,12 +476,12 @@ func (a *API) applyCRMCouponTx(ctx context.Context, tx pgx.Tx, in crmCouponApply
 				plan_code=COALESCE(NULLIF($8,''), plan_code),
 				billing_frequency=COALESCE(NULLIF($9,''), billing_frequency),
 				original_price=$10, discount_applied=$11, final_price=$12, trial_extension_days=$13,
-				redemption_status='applied', updated_at=now()
+				redemption_status='applied', applied_at=$14, updated_at=now()
 			WHERE id=$1`,
 			redemptionID, v.CouponCode, nullUUIDString(leadID), nullUUIDString(in.UserID),
 			nullUUIDString(in.SubscriptionID), nullUUIDString(in.CheckoutID), in.Email,
 			v.PlanCode, v.BillingFrequency, v.OriginalPrice.StringFixed(2), v.Discount.StringFixed(2),
-			v.FinalPrice.StringFixed(2), v.TrialExtensionDays); err != nil {
+			v.FinalPrice.StringFixed(2), v.TrialExtensionDays, now); err != nil {
 			return nil, "", false, err
 		}
 	} else {

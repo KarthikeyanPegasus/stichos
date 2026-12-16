@@ -94,6 +94,7 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 		a.fail(w, r, invalid("provider", "CHECKOUT_FAILED", err.Error()))
 		return
 	}
+	checkoutStateChanged := false
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		if err := lockTenantSubscriptionLifecycle(r.Context(), tx, p.ActiveTenant.ID); err != nil {
 			return err
@@ -108,12 +109,16 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 		if status != checkoutStatusPending {
 			_, _, recErr := a.recordPaymentReconciliationTx(r.Context(), tx, p.ActiveTenant.ID, checkoutID, "",
 				"provider_order_created_checkout_not_pending", provider, result.ProviderOrderID, "",
-				amountRaw, cur, map[string]any{"checkout_status": status, "provider": provider},
+				amountRaw, cur, map[string]any{"checkout_status": status, "provider": provider, "provider_order_id": result.ProviderOrderID},
 				"checkout:"+checkoutID+":unbound_order:"+result.ProviderOrderID)
 			if recErr != nil {
 				return recErr
 			}
-			return invalid("checkout", "CHECKOUT_STATE_CHANGED", "This checkout can no longer be paid.")
+			// Commit the reconciliation record in this transaction before
+			// returning the client error; rolling it back would lose the
+			// remote provider order reference.
+			checkoutStateChanged = true
+			return nil
 		}
 		if _, err := tx.Exec(r.Context(), `
 			UPDATE subscription_checkouts
@@ -138,6 +143,10 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		a.fail(w, r, err)
+		return
+	}
+	if checkoutStateChanged {
+		a.fail(w, r, invalid("checkout", "CHECKOUT_STATE_CHANGED", "This checkout can no longer be paid."))
 		return
 	}
 	writeData(w, http.StatusCreated, map[string]any{

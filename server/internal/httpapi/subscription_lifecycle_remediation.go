@@ -821,7 +821,47 @@ func (a *API) compensatePendingCheckout(ctx context.Context, tenantID, checkoutI
 			return err
 		}
 		if status != checkoutStatusPending {
-			return nil
+			if !enqueueReconciliation {
+				return nil
+			}
+			// The provider call may have created a remote order even though this
+			// checkout changed state before persistence. Preserve the order
+			// reference in a committed reconciliation without mutating the
+			// current checkout/attempt/reservation state.
+			reconReason := "provider_order_unresolved"
+			idempotencyKey := "checkout:" + checkoutID + ":provider_unresolved:" + reason
+			reconOrderID := providerOrderID
+			reconDetails := map[string]any{
+				"provider_order_creation_outcome_unknown": true,
+				"provider_receipt_checkout_id":            checkoutID,
+				"reason":                                  reason,
+				"checkout_status":                         status,
+				"checkout_state_preserved":                true,
+			}
+			for k, v := range details {
+				reconDetails[k] = v
+			}
+			if strings.TrimSpace(reconOrderID) != "" {
+				reconReason = "provider_order_created_checkout_not_pending"
+				idempotencyKey = "checkout:" + checkoutID + ":unbound_order:" + reconOrderID
+				reconDetails["provider_order_id"] = reconOrderID
+			}
+			if _, _, err := a.recordPaymentReconciliationTx(ctx, tx, tenantID, checkoutID, "", reconReason,
+				provider, reconOrderID, "", amountRaw, currency, reconDetails, idempotencyKey); err != nil {
+				return err
+			}
+			tenant := tenantID
+			entityID := checkoutID
+			return audit.Record(ctx, tx, audit.Entry{
+				TenantID: &tenant, Action: "payment.checkout_compensated",
+				EntityType: "subscription_checkout", EntityID: &entityID,
+				After: map[string]any{
+					"status": status, "reason": reason, "provider": provider,
+					"provider_order_id": reconOrderID, "details": reconDetails,
+					"checkout_state_preserved": true,
+				},
+				Reason: reason, CorrelationID: correlationID(ctx),
+			})
 		}
 		if newStatus == "" {
 			newStatus = checkoutStatusFailed

@@ -100,6 +100,7 @@ func (a *API) handleCreateRazorpaySubscriptionOrder(w http.ResponseWriter, r *ht
 		}
 		return
 	}
+	checkoutStateChanged := false
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		if err := lockTenantSubscriptionLifecycle(r.Context(), tx, p.ActiveTenant.ID); err != nil {
 			return err
@@ -114,12 +115,16 @@ func (a *API) handleCreateRazorpaySubscriptionOrder(w http.ResponseWriter, r *ht
 		if status != checkoutStatusPending {
 			_, _, recErr := a.recordPaymentReconciliationTx(r.Context(), tx, p.ActiveTenant.ID, pricing.ID, "",
 				"provider_order_created_checkout_not_pending", "razorpay", result.ID, "",
-				amountRaw, cur, map[string]any{"checkout_status": status, "provider": "razorpay"},
+				amountRaw, cur, map[string]any{"checkout_status": status, "provider": "razorpay", "provider_order_id": result.ID},
 				"checkout:"+pricing.ID+":unbound_order:"+result.ID)
 			if recErr != nil {
 				return recErr
 			}
-			return invalid("checkout", "CHECKOUT_STATE_CHANGED", "This checkout can no longer be paid.")
+			// Commit the reconciliation record in this transaction before
+			// returning the client error; rolling it back would lose the
+			// remote provider order reference.
+			checkoutStateChanged = true
+			return nil
 		}
 		if _, err := tx.Exec(r.Context(), `
 			UPDATE subscription_checkouts
@@ -143,6 +148,10 @@ func (a *API) handleCreateRazorpaySubscriptionOrder(w http.ResponseWriter, r *ht
 			return
 		}
 		a.fail(w, r, err)
+		return
+	}
+	if checkoutStateChanged {
+		a.fail(w, r, invalid("checkout", "CHECKOUT_STATE_CHANGED", "This checkout can no longer be paid."))
 		return
 	}
 	writeData(w, http.StatusCreated, map[string]any{
