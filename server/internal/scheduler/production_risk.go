@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sewio/sewio/internal/observability"
 )
 
 // ProductionRiskWorker raises a daily early-warning notification for overdue
@@ -28,8 +30,11 @@ func (w *ProductionRiskWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("production risk worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "production_risk")
+			werr := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("production_risk", werr)
+			if werr != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "production risk worker", "correlation_id", corrID, "error", werr)
 			}
 		}
 	}

@@ -64,6 +64,7 @@ func crmReset(t *testing.T, env *testEnv) {
 		UPDATE crm_settings SET value='"record_unattributed"'::jsonb WHERE key='signup_unmatched_action';
 		UPDATE crm_settings SET value='180'::jsonb WHERE key='tracking_link_ttl_days';
 		UPDATE crm_settings SET value='true'::jsonb WHERE key='open_tracking_enabled';
+		UPDATE crm_settings SET value='1440'::jsonb WHERE key='coupon_pending_redemption_ttl_minutes';
 		UPDATE crm_settings SET value='{"no_engagement_followup_enabled":true,"no_engagement_followup_days":3,"pricing_click_creates_task":true,"demo_click_notifies_rep":true,"signup_stops_emails":true,"coupon_redeemed_stops_promo":true,"payment_converts_lead":true}'::jsonb WHERE key='automation_rules';
 		DELETE FROM crm_pipeline_stages WHERE code NOT IN
 			('new','research_pending','contact_identified','first_email_sent','follow_up_pending','contacted',

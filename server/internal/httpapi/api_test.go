@@ -57,7 +57,11 @@ func newTestEnvWithLimiter(t *testing.T, oauth *auth.GoogleOAuth, verifier auth.
 	}
 	if _, err := pool.Exec(ctx, `
 		UPDATE platform_payment_providers SET enabled=FALSE, config='{}'::jsonb;
-		UPDATE platform_signup_defaults SET default_plan_code='enterprise', trial_days=14;`); err != nil {
+		UPDATE platform_signup_defaults SET default_plan_code='enterprise', trial_days=14;
+		DELETE FROM notification_send_windows;
+		UPDATE notification_global_settings
+		SET value='{"rate_limit_per_minute":60,"max_attempts":5,"backoff_seconds":60,"max_backoff_seconds":1800}'::jsonb
+		WHERE key='delivery';`); err != nil {
 		t.Fatalf("reset platform defaults: %v", err)
 	}
 

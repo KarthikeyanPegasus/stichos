@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/sewio/sewio/internal/identity"
+	"github.com/sewio/sewio/internal/observability"
 )
 
 type ctxKey string
@@ -38,10 +39,10 @@ type envelope struct {
 }
 
 func correlationID(ctx context.Context) string {
-	if v, ok := ctx.Value(correlationKey).(string); ok {
+	if v, ok := ctx.Value(correlationKey).(string); ok && v != "" {
 		return v
 	}
-	return ""
+	return observability.CorrelationID(ctx)
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sewio/sewio/internal/observability"
 	"github.com/xuri/excelize/v2"
 )
 
@@ -46,8 +48,11 @@ func (w *Worker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("scheduled export worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "scheduled_export")
+			werr := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("scheduled_export", werr)
+			if werr != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "scheduled export worker", "correlation_id", corrID, "error", werr)
 			}
 		}
 	}

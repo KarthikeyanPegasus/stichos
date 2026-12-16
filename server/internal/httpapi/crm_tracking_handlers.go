@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/sewio/sewio/internal/crm"
 	"github.com/sewio/sewio/internal/database"
+	"github.com/sewio/sewio/internal/observability"
 )
 
 // recalculateEngagementScore computes the separate engagement score from
@@ -512,7 +514,15 @@ func parseWebhookSignature(header string) (string, string) {
 // events from the configured email provider. Requests are HMAC-authenticated,
 // timestamp-checked and replay-protected.
 func (a *API) handleCRMEmailWebhook(w http.ResponseWriter, r *http.Request) {
+	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
+	if provider == "" {
+		provider = "email"
+	}
+	if len(provider) > 40 {
+		provider = provider[:40]
+	}
 	if a.cfg.CRMEmailWebhookSecret == "" {
+		observability.IncCounter("sewio_crm_webhook_auth_failures_total", map[string]string{"provider": provider, "reason": "not_configured"}, 1)
 		writeError(w, r, http.StatusServiceUnavailable, "WEBHOOK_NOT_CONFIGURED", "CRM email webhook secret is not configured.")
 		return
 	}
@@ -527,10 +537,12 @@ func (a *API) handleCRMEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		timestampRaw, signature := parseWebhookSignature(sigHeader)
 		ts, parseErr := strconv.ParseInt(timestampRaw, 10, 64)
 		if parseErr != nil || signature == "" {
+			observability.IncCounter("sewio_crm_webhook_auth_failures_total", map[string]string{"provider": provider, "reason": "malformed_signature"}, 1)
 			writeError(w, r, http.StatusUnauthorized, "INVALID_SIGNATURE", "Webhook signature is missing or malformed.")
 			return
 		}
 		if diff := now.Unix() - ts; diff > 300 || diff < -300 {
+			observability.IncCounter("sewio_crm_webhook_auth_failures_total", map[string]string{"provider": provider, "reason": "stale_signature"}, 1)
 			writeError(w, r, http.StatusUnauthorized, "STALE_SIGNATURE", "Webhook timestamp is outside the allowed window.")
 			return
 		}
@@ -538,6 +550,7 @@ func (a *API) handleCRMEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		_, _ = mac.Write([]byte(timestampRaw + "." + string(body)))
 		expected := hex.EncodeToString(mac.Sum(nil))
 		if !hmac.Equal([]byte(strings.ToLower(signature)), []byte(expected)) {
+			observability.IncCounter("sewio_crm_webhook_auth_failures_total", map[string]string{"provider": provider, "reason": "invalid_signature"}, 1)
 			writeError(w, r, http.StatusUnauthorized, "INVALID_SIGNATURE", "Webhook signature verification failed.")
 			return
 		}
@@ -551,6 +564,7 @@ func (a *API) handleCRMEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 		if !ok || !hmac.Equal([]byte(user), []byte(expectedUser)) ||
 			!hmac.Equal([]byte(pass), []byte(a.cfg.CRMEmailWebhookSecret)) {
+			observability.IncCounter("sewio_crm_webhook_auth_failures_total", map[string]string{"provider": provider, "reason": "invalid_basic_auth"}, 1)
 			writeError(w, r, http.StatusUnauthorized, "INVALID_SIGNATURE", "Webhook authentication failed.")
 			return
 		}
@@ -583,13 +597,6 @@ func (a *API) handleCRMEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	if len(events) == 0 {
 		writeError(w, r, http.StatusBadRequest, "NO_EVENTS", "Webhook contained no events.")
 		return
-	}
-	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
-	if provider == "" {
-		provider = "email"
-	}
-	if len(provider) > 40 {
-		provider = provider[:40]
 	}
 	eventKey := strings.TrimSpace(r.Header.Get("X-Webhook-Id"))
 	if eventKey == "" {
@@ -644,9 +651,23 @@ func (a *API) handleCRMEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
+		observability.IncCounter("sewio_crm_webhook_processing_failures_total", map[string]string{"provider": provider}, 1)
+		slog.ErrorContext(r.Context(), "crm webhook processing failed", "provider", provider,
+			"correlation_id", correlationID(r.Context()), "error", err)
 		a.fail(w, r, err)
 		return
 	}
+	for key, label := range map[string]string{"processed": "processed", "unmatched": "unmatched", "ignored": "ignored"} {
+		if n := asInt(result[key]); n > 0 {
+			observability.IncCounter("sewio_crm_webhook_events_total",
+				map[string]string{"provider": provider, "result": label}, float64(n))
+		}
+	}
+	if n := asInt(result["duplicates"]); n > 0 {
+		observability.IncCounter("sewio_crm_webhook_events_total",
+			map[string]string{"provider": provider, "result": "duplicate"}, float64(n))
+	}
+	observability.IncCounter("sewio_crm_webhook_requests_total", map[string]string{"provider": provider, "result": "ok"}, 1)
 	writeData(w, http.StatusOK, result, nil)
 }
 

@@ -17,6 +17,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sewio/sewio/internal/observability"
+
 	"github.com/sewio/sewio/internal/secrets"
 )
 
@@ -38,8 +40,11 @@ func (w *Worker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("webhook worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "webhooks")
+			werr := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("webhooks", werr)
+			if werr != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "webhook worker", "correlation_id", corrID, "error", werr)
 			}
 		}
 	}

@@ -145,6 +145,11 @@ func (a *API) checkCRMCoupon(ctx context.Context, q crmQuerier, in crmCouponChec
 		v.Reason = reason
 		return v, true, nil
 	}
+	if discountDuration == "recurring" {
+		// Recurring coupon discounts remain disabled until renewal billing
+		// safely re-applies discounts to renewal invoices.
+		return fail("RECURRING_NOT_SUPPORTED")
+	}
 	if couponStatus == "revoked" {
 		return fail("COUPON_REVOKED")
 	}
@@ -543,8 +548,9 @@ func (a *API) markCRMCouponPaymentTx(ctx context.Context, tx pgx.Tx, redemptionI
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE crm_coupons SET redeemed_count=redeemed_count+1,
+			redemption_count=CASE WHEN $2 THEN redemption_count+1 ELSE redemption_count END,
 			status=CASE WHEN mode='unique' THEN 'redeemed' ELSE status END, updated_at=now()
-		WHERE id=$1`, couponID); err != nil {
+		WHERE id=$1`, couponID, redemptionStatus == "expired"); err != nil {
 		return err
 	}
 	// Resolve the CRM lead via redemption, conversion link or signup attribution.

@@ -9,7 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sewio/sewio/internal/observability"
 	"github.com/sewio/sewio/internal/secrets"
+	"github.com/sewio/sewio/internal/sendlimit"
 )
 
 type DeliveryWorker struct {
@@ -44,8 +46,11 @@ func (w *DeliveryWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("notification delivery worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "notification_delivery")
+			err := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("notification_delivery", err)
+			if err != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "notification delivery worker", "correlation_id", corrID, "error", err)
 			}
 		}
 	}
@@ -59,6 +64,7 @@ type deliveryRow struct {
 }
 
 func (w *DeliveryWorker) ProcessOnce(ctx context.Context) error {
+	ctx, corrID := observability.WorkerContext(ctx, "notification_delivery")
 	tx, err := w.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -103,12 +109,32 @@ func (w *DeliveryWorker) ProcessOnce(ctx context.Context) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
+	policy := sendlimit.LoadPolicy(ctx, w.pool)
+	w.observeDeliveryDepth(ctx)
+	if len(due) > 0 {
+		slog.InfoContext(ctx, "notification delivery batch", "worker", "notification_delivery",
+			"correlation_id", corrID, "due", len(due), "rate_limit_per_minute", policy.RateLimitPerMinute)
+	}
 
 	for _, d := range due {
 		sender := w.senderFor(ctx, d)
 		if sender == nil {
 			_ = w.fail(ctx, d, "provider_not_configured", fmt.Errorf("%s provider is not configured", d.channel))
 			continue
+		}
+		if d.channel == "email" {
+			allowed, limitErr := sendlimit.Acquire(ctx, w.pool, policy.RateLimitPerMinute)
+			if limitErr != nil {
+				slog.ErrorContext(ctx, "notification delivery send limit check failed", "delivery_id", d.id,
+					"correlation_id", corrID, "error", limitErr)
+				w.rateLimited(ctx, d)
+				continue
+			}
+			if !allowed {
+				observability.IncCounter("sewio_send_limit_rejections_total", map[string]string{"worker": "notification_delivery"}, 1)
+				w.rateLimited(ctx, d)
+				continue
+			}
 		}
 		subject := d.title
 		if d.renderedSubject != nil && *d.renderedSubject != "" {
@@ -142,8 +168,48 @@ func (w *DeliveryWorker) ProcessOnce(ctx context.Context) error {
 			INSERT INTO notification_delivery_attempts
 				(delivery_id, attempt, status, provider, provider_message_id)
 			VALUES ($1,$2,'sent',$3,$4)`, d.id, d.attempts+1, sender.Channel(), messageID)
+		observability.IncCounter("sewio_notification_deliveries_total",
+			map[string]string{"channel": d.channel, "provider": sender.Channel(), "status": "sent"}, 1)
 	}
 	return nil
+}
+
+func (w *DeliveryWorker) observeDeliveryDepth(ctx context.Context) {
+	rows, err := w.pool.Query(ctx, `
+		SELECT channel, status, count(*) FROM notification_deliveries GROUP BY channel, status`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var channel, status string
+		var count int
+		if err := rows.Scan(&channel, &status, &count); err != nil {
+			return
+		}
+		observability.SetGauge("sewio_notification_delivery_depth",
+			map[string]string{"channel": channel, "status": status}, float64(count))
+	}
+}
+
+func (w *DeliveryWorker) rateLimited(ctx context.Context, d deliveryRow) {
+	if _, err := w.pool.Exec(ctx, `
+		UPDATE notification_deliveries
+		SET status='queued', attempts=GREATEST(attempts-1,0),
+		    next_attempt_at=date_trunc('minute', now()) + interval '1 minute',
+		    error_code='rate_limited', error_detail_redacted='Global email rate limit reached', updated_at=now()
+		WHERE id=$1`, d.id); err != nil {
+		slog.ErrorContext(ctx, "reschedule rate-limited delivery", "delivery_id", d.id,
+			"correlation_id", observability.CorrelationID(ctx), "error", err)
+		return
+	}
+	_, _ = w.pool.Exec(ctx, `
+		INSERT INTO notification_delivery_attempts
+			(delivery_id, attempt, status, provider, error_code, error_detail_redacted)
+		VALUES ($1,$2,'rate_limited',$3,'rate_limited','Global email rate limit reached')`,
+		d.id, d.attempts+1, d.channel)
+	observability.IncCounter("sewio_notification_deliveries_total",
+		map[string]string{"channel": d.channel, "provider": "", "status": "rate_limited"}, 1)
 }
 
 func (w *DeliveryWorker) senderFor(ctx context.Context, d deliveryRow) Sender {
@@ -222,6 +288,8 @@ func (w *DeliveryWorker) retry(ctx context.Context, d deliveryRow, sendErr error
 				INSERT INTO notification_delivery_attempts
 					(delivery_id, attempt, status, provider, error_code, error_detail_redacted)
 				VALUES ($1,$2,'failed',$3,$4,$5)`, d.id, attempts, d.channel, code, detail)
+			observability.IncCounter("sewio_notification_deliveries_total",
+				map[string]string{"channel": d.channel, "provider": "", "status": "failed", "error_code": code}, 1)
 		}
 		return err
 	}
@@ -239,6 +307,8 @@ func (w *DeliveryWorker) retry(ctx context.Context, d deliveryRow, sendErr error
 			INSERT INTO notification_delivery_attempts
 				(delivery_id, attempt, status, provider, error_code, error_detail_redacted)
 			VALUES ($1,$2,'retry',$3,'delivery_retry',$4)`, d.id, attempts, d.channel, detail)
+		observability.IncCounter("sewio_notification_deliveries_total",
+			map[string]string{"channel": d.channel, "provider": "", "status": "retry"}, 1)
 	}
 	return err
 }
@@ -257,6 +327,8 @@ func (w *DeliveryWorker) fail(ctx context.Context, d deliveryRow, code string, s
 			INSERT INTO notification_delivery_attempts
 				(delivery_id, attempt, status, provider, error_code, error_detail_redacted)
 			VALUES ($1,$2,'failed',$3,$4,$5)`, d.id, d.attempts+1, d.channel, code, detail)
+		observability.IncCounter("sewio_notification_deliveries_total",
+			map[string]string{"channel": d.channel, "provider": "", "status": "failed", "error_code": code}, 1)
 	}
 	return err
 }

@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sewio/sewio/internal/observability"
 )
 
 // Worker drains tenant outbox events through the centralized notification
@@ -50,8 +52,11 @@ func (w *Worker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.process(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("notification worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "notification_engine")
+			err := w.process(cycleCtx)
+			observability.RecordWorkerRun("notification_engine", err)
+			if err != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "notification worker", "correlation_id", corrID, "error", err)
 			}
 		}
 	}
@@ -144,6 +149,7 @@ func loadUserPreferences(ctx context.Context, tx pgx.Tx, tenantID, userID, group
 }
 
 func (w *Worker) process(ctx context.Context) error {
+	ctx, corrID := observability.WorkerContext(ctx, "notification_engine")
 	tx, err := w.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -176,6 +182,8 @@ func (w *Worker) process(ctx context.Context) error {
 	if len(events) == 0 {
 		return tx.Commit(ctx)
 	}
+	slog.InfoContext(ctx, "notification outbox batch", "worker", "notification_engine",
+		"correlation_id", corrID, "events", len(events))
 	branding := LoadGlobalBranding(ctx, tx)
 
 	for _, event := range events {

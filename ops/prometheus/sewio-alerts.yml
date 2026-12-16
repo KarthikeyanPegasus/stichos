@@ -1,0 +1,79 @@
+groups:
+  - name: sewio-delivery-reliability
+    rules:
+      - alert: SewioNotificationQueueBacklog
+        expr: sum by (channel) (sewio_notification_queue_depth{status="queued"}) > 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Notification queue backlog is high ({{ $labels.channel }})"
+          description: "More than 100 queued notifications have been waiting for 10 minutes."
+
+      - alert: SewioNotificationDeadLetters
+        expr: increase(sewio_notification_queue_attempts_total{status="dead_letter"}[15m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Notification dead-letter events detected"
+          description: "Customer notification queue moved one or more messages to dead_letter in the last 15 minutes."
+
+      - alert: SewioNotificationDeliveryFailureRate
+        expr: |
+          (
+            sum(rate(sewio_notification_deliveries_total{status=~"failed|retry"}[5m]))
+            /
+            clamp_min(sum(rate(sewio_notification_deliveries_total[5m])), 0.001)
+          ) > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Staff notification delivery failure rate is elevated"
+          description: "More than 20% of staff notification deliveries are failing or retrying."
+
+      - alert: SewioCRMWebhookAuthFailures
+        expr: increase(sewio_crm_webhook_auth_failures_total[5m]) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CRM webhook authentication failures"
+          description: "Multiple CRM provider webhook requests failed authentication/configuration checks."
+
+      - alert: SewioCRMWebhookProcessingFailures
+        expr: increase(sewio_crm_webhook_processing_failures_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "CRM webhook processing failures"
+          description: "CRM webhook event transaction failed; provider will retry, investigate database/log errors."
+
+      - alert: SewioSendLimitSaturation
+        expr: increase(sewio_send_limit_rejections_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "Global email sending limit reached"
+          description: "At least one email worker hit the shared per-minute sending limit; sends are deferred, not dropped."
+
+      - alert: SewioWorkerStale
+        expr: time() - sewio_worker_last_success_timestamp_seconds > 900
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Background worker {{ $labels.worker }} has not succeeded recently"
+          description: "No successful worker cycle recorded for more than 15 minutes."
+
+      - alert: SewioTrackingRateLimited
+        expr: increase(sewio_tracking_rate_limited_total[5m]) > 50
+        for: 5m
+        labels:
+          severity: info
+        annotations:
+          summary: "Public CRM tracking abuse/rate limiting spike"
+          description: "Dedicated public tracking limits are rejecting a high volume of requests."

@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sewio/sewio/internal/observability"
 	"github.com/shopspring/decimal"
 
 	"github.com/sewio/sewio/internal/billing"
@@ -51,8 +53,11 @@ func (w *LifecycleWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("subscription lifecycle worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "subscription_lifecycle")
+			werr := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("subscription_lifecycle", werr)
+			if werr != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "subscription lifecycle worker", "correlation_id", corrID, "error", werr)
 			}
 		}
 	}

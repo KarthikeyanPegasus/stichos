@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sewio/sewio/internal/observability"
 	"github.com/shopspring/decimal"
 )
 
@@ -28,8 +30,11 @@ func (w *MachineTelemetryWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("machine telemetry worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "machine_telemetry")
+			werr := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("machine_telemetry", werr)
+			if werr != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "machine telemetry worker", "correlation_id", corrID, "error", werr)
 			}
 		}
 	}

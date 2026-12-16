@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sewio/sewio/internal/identity"
+	"github.com/sewio/sewio/internal/observability"
 )
 
 func (a *API) recoverer(next http.Handler) http.Handler {
@@ -38,6 +39,7 @@ func (a *API) correlation(next http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Correlation-ID", id)
 		ctx := context.WithValue(r.Context(), correlationKey, id)
+		ctx = observability.WithCorrelationID(ctx, id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -340,6 +342,28 @@ func (a *API) rateLimited(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !a.limiter.Allow(r.Context(), clientIP(r, a.cfg.TrustedProxyCIDRs)) {
 			writeError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Too many attempts. Try again shortly.")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// trackingRateLimited applies dedicated per-IP and per-token limits to public
+// open/click tracking endpoints without affecting authentication limits.
+func (a *API) trackingRateLimited(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIP(r, a.cfg.TrustedProxyCIDRs)
+		token := r.PathValue("token")
+		rejected := false
+		if a.trackingIPLimiter != nil && !a.trackingIPLimiter.Allow(r.Context(), "ip:"+ip) {
+			rejected = true
+			observability.IncCounter("sewio_tracking_rate_limited_total", map[string]string{"scope": "ip"}, 1)
+		} else if token != "" && a.trackingTokenLimiter != nil && !a.trackingTokenLimiter.Allow(r.Context(), "token:"+token) {
+			rejected = true
+			observability.IncCounter("sewio_tracking_rate_limited_total", map[string]string{"scope": "token"}, 1)
+		}
+		if rejected {
+			writeError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "Too many tracking requests. Try again shortly.")
 			return
 		}
 		next(w, r)

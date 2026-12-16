@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sewio/sewio/internal/observability"
 )
 
 // ExpiryWorker raises one shelf-life alert per tenant per day for lots that are
@@ -28,8 +30,11 @@ func (w *ExpiryWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("expiry worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "expiry")
+			werr := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("expiry", werr)
+			if werr != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "expiry worker", "correlation_id", corrID, "error", werr)
 			}
 		}
 	}

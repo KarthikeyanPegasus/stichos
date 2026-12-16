@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sewio/sewio/internal/observability"
 )
 
 // TenantHealthWorker detects trial or paying tenants that have gone quiet and
@@ -27,8 +29,11 @@ func (w *TenantHealthWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("tenant health worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "tenant_health")
+			werr := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("tenant_health", werr)
+			if werr != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "tenant health worker", "correlation_id", corrID, "error", werr)
 			}
 		}
 	}

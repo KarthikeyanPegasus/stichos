@@ -132,7 +132,7 @@ New normalized tables:
   discount type (`percentage`/`fixed`/`free_trial_extension`/`fixed_intro_price`),
   value, min purchase, max discount, applicable plans/billing frequencies JSON,
   start/expiry, max total/per-customer redemptions, eligible segments JSON,
-  new/existing eligibility, one-time/recurring duration, status.
+  new/existing eligibility, one-time duration (recurring disabled), status.
 - `crm_coupons` — generated shared/unique codes, lead/email campaign/email log
   association, expiry, status lifecycle (`active/assigned/emailed/viewed/applied/redeemed/expired/revoked`),
   redemption counters; unique code index; partial unique per campaign+lead for
@@ -250,6 +250,9 @@ Point provider webhook to `POST /api/v1/public/crm/webhooks/email?provider=mailj
 
 - **Direct Mailjet webhooks**: configure the callback URL with HTTP Basic auth using `CRM_EMAIL_WEBHOOK_USER` (default `mailjet`) and `CRM_EMAIL_WEBHOOK_SECRET` as the password, e.g. `https://mailjet:<secret>@api-sewio.<domain>/api/v1/public/crm/webhooks/email?provider=mailjet`. Mailjet recommends Basic auth and does not HMAC-sign callbacks; use HTTPS only.
 - **Signing gateway alternative**: send `X-Sewio-Signature: t=<unix>,v1=<hex hmac-sha256(secret, "<unix>.<raw body>")>`. Missing/bad credentials or stale timestamp (>5 min) returns 401; secret unset returns 503.
+- Provider-confirmed delivery limitation: Mailjet emits no `delivered` event,
+  so acceptance-only logs remain `accepted`; delivered states require an event
+  from a provider/gateway that emits `delivered`.
 - Replay protection: `X-Webhook-Id` when supplied, otherwise `provider:sha256(raw body)`
   (signature/timestamp headers are not part of the key, so gateway re-signing on retry
   remains idempotent), stored in `crm_webhook_receipts` inside the same transaction as event processing;
@@ -312,8 +315,7 @@ Point provider webhook to `POST /api/v1/public/crm/webhooks/email?provider=mailj
 - **Coupon campaigns** support shared or unique mode, prefix, all four discount
   types, min purchase, max discount, applicable plan codes and billing
   frequencies, start/expiry, total and per-customer limits, eligible segments
-  (business categories/cities/states), new/existing eligibility, one-time or
-  recurring duration and status.
+  (business categories/cities/states), new/existing eligibility, one-time duration and status (recurring campaigns are rejected with `RECURRING_NOT_SUPPORTED` until renewal billing support exists).
 - **Generation**: shared campaigns create one shared coupon with admin-specified
   code or crypto-random suffix; unique mode creates one crypto-random code
   (`PREFIX-XXXXX`, 32-char unambiguous alphabet, crypto/rand) per lead, and
@@ -343,9 +345,10 @@ Point provider webhook to `POST /api/v1/public/crm/webhooks/email?provider=mailj
   `trial_extension_days`, original/discount/final prices, plan, tenant, lead,
   subscription and checkout references). `free_trial_extension` extends trial
   on signup application or subscription period on checkout activation.
-  `fixed_intro_price`/one-time discounts price the checkout; recurring duration
-  is recorded for configuration/reporting (renewal charging with recurring
-  coupon not yet applied by the existing recurring billing engine).
+  `fixed_intro_price`/one-time discounts price the checkout. Recurring
+  coupon campaigns are rejected by the API (`RECURRING_NOT_SUPPORTED`) and are
+  not applied until renewal billing integration exists and renewal-invoice
+  tests cover it.
 - Coupon codes can be applied at registration (recorded as applied/pending, not
   paid) and at subscription checkout (existing checkout flow); invalid coupons
   never block registration and are ignored/logged; checkout returns validation
@@ -509,11 +512,9 @@ CRM Settings/database.
   signing gateway).
 - **Email open accuracy**: pixels/proxies/scanners/prefetching make opens
   approximate; UI/API explicitly label estimates and suspected automated opens.
-- **Recurring coupon billing**: coupon duration (`one_time`/`recurring`) is
-  stored and validated; discount is applied to the checkout/first invoice and
-  redemption recorded. Existing recurring subscription renewal billing engine is
-  not modified to re-apply recurring coupons automatically on future cycles —
-  this depends on the existing billing/charger cycle extension.
+- **Recurring coupon billing**: disabled. The API rejects `discount_duration=recurring` at campaign create/update and validation refuses to apply a legacy recurring row (`RECURRING_NOT_SUPPORTED`). Re-enable only after the renewal billing engine safely re-applies discounts and renewal-invoice tests exist.
+- **Pending redemption expiry**: `crm.Worker.ProcessCouponExpiryOnce` expires abandoned `applied`/`pending` redemptions older than configurable `crm_settings.coupon_pending_redemption_ttl_minutes` (default 1440) and atomically releases coupon `redemption_count` quota. Completed/paid redemptions are never expired; a late successful payment for an expired redemption is still honoured and restores coupon count.
+
 - **Coupon redemption link click vs application**: email click marks coupon
   assignment viewed, but coupon remains `applied` until checkout/signup applies
   it and `payment_completed` only after the existing payment activation path

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sewio/sewio/internal/observability"
 )
 
 // RetentionWorker removes operational records that are no longer needed,
@@ -23,8 +25,11 @@ func NewRetentionWorker(pool *pgxpool.Pool) *RetentionWorker {
 
 func (w *RetentionWorker) Run(ctx context.Context) {
 	// Run once at startup, then on a slow cadence.
-	if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-		slog.Error("retention worker", "error", err)
+	cycleCtx, corrID := observability.WorkerContext(ctx, "retention")
+	werr := w.ProcessOnce(cycleCtx)
+	observability.RecordWorkerRun("retention", werr)
+	if werr != nil && ctx.Err() == nil {
+		slog.ErrorContext(cycleCtx, "retention worker", "correlation_id", corrID, "error", werr)
 	}
 	ticker := time.NewTicker(w.interval)
 	defer ticker.Stop()
@@ -33,8 +38,11 @@ func (w *RetentionWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("retention worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "retention")
+			werr := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("retention", werr)
+			if werr != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "retention worker", "correlation_id", corrID, "error", werr)
 			}
 		}
 	}
@@ -139,7 +147,7 @@ func (w *RetentionWorker) ProcessOnce(ctx context.Context) error {
 				`DELETE FROM crm_automation_log WHERE created_at < now() - make_interval(days => $1)`, []any{automationDays}},
 			retentionStatement{"crm internal notifications", "notifications",
 				`DELETE FROM crm_internal_notifications
-				 WHERE status IN ('sent','failed','skipped') AND created_at < now() - make_interval(days => $1)`, []any{notificationDays}},
+				 WHERE status IN ('sent','failed','dead_letter','skipped') AND created_at < now() - make_interval(days => $1)`, []any{notificationDays}},
 		)
 	}
 	for _, statement := range statements {

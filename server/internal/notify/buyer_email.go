@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sewio/sewio/internal/observability"
+	"github.com/sewio/sewio/internal/sendlimit"
 )
 
 // BuyerEmailWorker delivers buyer-facing transactional email from the outbox.
@@ -38,8 +41,11 @@ func (w *BuyerEmailWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("buyer email worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "buyer_email")
+			err := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("buyer_email", err)
+			if err != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "buyer email worker", "correlation_id", corrID, "error", err)
 			}
 		}
 	}
@@ -49,6 +55,8 @@ func (w *BuyerEmailWorker) ProcessOnce(ctx context.Context) error {
 	if w.sender == nil {
 		return nil
 	}
+	ctx, corrID := observability.WorkerContext(ctx, "buyer_email")
+	policy := sendlimit.LoadPolicy(ctx, w.pool)
 	rows, err := w.pool.Query(ctx, `
 		SELECT id, tenant_id, to_email::text, template_key, payload, attempts
 		FROM buyer_email_outbox
@@ -100,16 +108,34 @@ func (w *BuyerEmailWorker) ProcessOnce(ctx context.Context) error {
 			WHERE tenant_id=$1 AND status='verified'`, item.tenantID).Scan(&fromName, &fromEmail); err == nil && fromEmail != "" {
 			from = fromName + " <" + fromEmail + ">"
 		}
+		if allowed, limitErr := sendlimit.Acquire(ctx, w.pool, policy.RateLimitPerMinute); limitErr != nil || !allowed {
+			if limitErr != nil {
+				slog.ErrorContext(ctx, "buyer email send limit check failed", "outbox_id", item.id,
+					"correlation_id", corrID, "error", limitErr)
+			} else {
+				observability.IncCounter("sewio_send_limit_rejections_total", map[string]string{"worker": "buyer_email"}, 1)
+			}
+			_, _ = w.pool.Exec(ctx, `
+				UPDATE buyer_email_outbox
+				SET status='queued', attempts=GREATEST(attempts-1,0),
+				    next_attempt_at=date_trunc('minute', now()) + interval '1 minute'
+				WHERE id=$1`, item.id)
+			continue
+		}
 		if _, err := w.sender.Send(ctx, Message{To: item.to, Subject: subject, Body: body,
 			Reference: "buyer-email:" + item.id, From: from}); err != nil {
 			if item.attempts+1 >= 5 {
 				_, _ = w.pool.Exec(ctx, `
 					UPDATE buyer_email_outbox SET status='failed', last_error=$2 WHERE id=$1`, item.id, err.Error())
+				observability.IncCounter("sewio_buyer_emails_total", map[string]string{"status": "failed"}, 1)
+			} else {
+				observability.IncCounter("sewio_buyer_emails_total", map[string]string{"status": "retry"}, 1)
 			}
 			continue
 		}
 		_, _ = w.pool.Exec(ctx, `
 			UPDATE buyer_email_outbox SET status='sent', sent_at=now(), last_error=NULL WHERE id=$1`, item.id)
+		observability.IncCounter("sewio_buyer_emails_total", map[string]string{"status": "sent"}, 1)
 	}
 	return nil
 }

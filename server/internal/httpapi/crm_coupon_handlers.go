@@ -125,8 +125,11 @@ func normalizeCouponCampaignInput(in *couponCampaignInput) error {
 	if in.DiscountDuration == "" {
 		in.DiscountDuration = "one_time"
 	}
-	if in.DiscountDuration != "one_time" && in.DiscountDuration != "recurring" {
-		return invalid("discount_duration", "INVALID", "Discount duration must be one_time or recurring.")
+	if in.DiscountDuration == "recurring" {
+		return invalid("discount_duration", "RECURRING_NOT_SUPPORTED", "Recurring coupon discounts are disabled until renewal billing integration supports them.")
+	}
+	if in.DiscountDuration != "one_time" {
+		return invalid("discount_duration", "INVALID", "Discount duration must be one_time.")
 	}
 	if in.Status == "" {
 		in.Status = "draft"
@@ -458,10 +461,13 @@ func (a *API) handleCRMUpdateCouponCampaign(w http.ResponseWriter, r *http.Reque
 		if raw, ok := req["discount_duration"]; ok {
 			var v string
 			_ = json.Unmarshal(raw, &v)
-			if v != "one_time" && v != "recurring" {
-				return invalid("discount_duration", "INVALID", "Discount duration must be one_time or recurring.")
+			if v == "recurring" {
+				return invalid("discount_duration", "RECURRING_NOT_SUPPORTED", "Recurring coupon discounts are disabled until renewal billing integration supports them.")
 			}
-			add("discount_duration", v, "")
+			if v != "one_time" {
+				return invalid("discount_duration", "INVALID", "Discount duration must be one_time.")
+			}
+			add("discount_duration", v, "::varchar")
 		}
 		if len(sets) == 0 {
 			return invalid("body", "EMPTY", "No changes supplied.")

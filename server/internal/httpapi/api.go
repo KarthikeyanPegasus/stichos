@@ -28,7 +28,17 @@ type API struct {
 	sealer   *secrets.Sealer
 	metrics  *observability.Metrics
 	billing  *billing.Charger
+
+	trackingIPLimiter    ratelimit.Limiter
+	trackingTokenLimiter ratelimit.Limiter
 }
+
+// Dedicated public tracking buckets are intentionally generous for shared-NAT
+// opens/clicks while still bounding token/event write amplification.
+var (
+	trackingIPLimitPerMinute    = 600
+	trackingTokenLimitPerMinute = 120
+)
 
 func New(cfg config.Config, limiter ratelimit.Limiter, pool *pgxpool.Pool, id *identity.Service, oauth *auth.GoogleOAuth, verifier auth.GoogleVerifier, caches ...cache.Cache) http.Handler {
 	var responseCache cache.Cache
@@ -36,16 +46,28 @@ func New(cfg config.Config, limiter ratelimit.Limiter, pool *pgxpool.Pool, id *i
 		responseCache = caches[0]
 	}
 	sealer, _ := secrets.New(cfg.IntegrationEncryptionKey)
+	trackingIP := ratelimit.Limiter(ratelimit.NewMemory(trackingIPLimitPerMinute, time.Minute))
+	trackingToken := ratelimit.Limiter(ratelimit.NewMemory(trackingTokenLimitPerMinute, time.Minute))
+	if cfg.RedisURL != "" {
+		if redisIP, err := ratelimit.NewRedis(context.Background(), cfg.RedisURL, trackingIPLimitPerMinute, time.Minute); err == nil {
+			trackingIP = redisIP
+		}
+		if redisToken, err := ratelimit.NewRedis(context.Background(), cfg.RedisURL, trackingTokenLimitPerMinute, time.Minute); err == nil {
+			trackingToken = redisToken
+		}
+	}
 	a := &API{
-		cfg:      cfg,
-		pool:     pool,
-		identity: id,
-		google:   oauth,
-		verifier: verifier,
-		limiter:  limiter,
-		cache:    responseCache,
-		sealer:   sealer,
-		metrics:  observability.NewMetrics(),
+		cfg:                  cfg,
+		pool:                 pool,
+		identity:             id,
+		google:               oauth,
+		verifier:             verifier,
+		limiter:              limiter,
+		cache:                responseCache,
+		sealer:               sealer,
+		metrics:              observability.Default,
+		trackingIPLimiter:    trackingIP,
+		trackingTokenLimiter: trackingToken,
 	}
 	chg := billing.New(pool, sealer, cfg.FrontendURL)
 	a.billing = chg
@@ -866,8 +888,8 @@ func New(cfg config.Config, limiter ratelimit.Limiter, pool *pgxpool.Pool, id *i
 	mux.HandleFunc("GET /api/v1/public/crm/unsubscribe/{token}", a.handlePublicCRMUnsubscribe)
 	mux.HandleFunc("POST /api/v1/public/crm/unsubscribe/{token}", a.handlePublicCRMUnsubscribe)
 	// Email engagement tracking, signup attribution, coupon validation and provider webhooks
-	mux.HandleFunc("GET /api/v1/public/crm/track/open/{token}", a.handleCRMTrackOpen)
-	mux.HandleFunc("GET /api/v1/public/crm/track/click/{token}", a.handleCRMTrackClick)
+	mux.HandleFunc("GET /api/v1/public/crm/track/open/{token}", a.trackingRateLimited(a.handleCRMTrackOpen))
+	mux.HandleFunc("GET /api/v1/public/crm/track/click/{token}", a.trackingRateLimited(a.handleCRMTrackClick))
 	mux.HandleFunc("POST /api/v1/public/crm/webhooks/email", a.handleCRMEmailWebhook)
 	mux.HandleFunc("POST /api/v1/public/crm/coupons/validate", a.rateLimited(a.handlePublicCRMValidateCoupon))
 	// Coupon campaigns, coupons, redemptions, attribution reconciliation and analytics

@@ -2242,8 +2242,7 @@ function CouponsSection({ notify }: NotifyProps) {
           <label>Eligible states (comma separated)<input value={form.states} onChange={(e) => setForm({ ...form, states: e.target.value })} /></label>
           <label>Discount duration<select value={form.discount_duration} onChange={(e) => setForm({ ...form, discount_duration: e.target.value })}>
             <option value="one_time">One-time</option>
-            <option value="recurring">Recurring (recorded only - renewal billing not applied)</option>
-          </select><small className="muted">Recurring duration is stored for reporting only. The current recurring billing engine does not re-apply coupon discounts on renewal invoices.</small></label>
+          </select><small className="muted">Recurring coupon discounts are disabled until renewal billing integration safely re-applies discounts on renewal invoices.</small></label>
           <div className="crm-actions">
             <label className="inline-check"><input type="checkbox" checked={form.new_customers_eligible} onChange={(e) => setForm({ ...form, new_customers_eligible: e.target.checked })} /> New customers eligible</label>
             <label className="inline-check"><input type="checkbox" checked={form.existing_customers_eligible} onChange={(e) => setForm({ ...form, existing_customers_eligible: e.target.checked })} /> Existing customers eligible</label>
@@ -2655,7 +2654,7 @@ function SettingsSection({ notify }: NotifyProps) {
     tracking_link_ttl_days: "180", open_tracking_enabled: true, automation_rules: "{}",
     crm_event_retention_days: "180", crm_tracking_link_grace_days: "30",
     crm_webhook_receipt_retention_days: "30", crm_automation_log_retention_days: "365",
-    crm_internal_notification_retention_days: "90",
+    crm_internal_notification_retention_days: "90", coupon_pending_redemption_ttl_minutes: "1440",
   });
   const [stages, setStages] = useState<CRMRecord[]>([]);
   const [weights, setWeights] = useState<CRMRecord[]>([]);
@@ -2688,6 +2687,7 @@ function SettingsSection({ notify }: NotifyProps) {
         crm_webhook_receipt_retention_days: String(s.crm_webhook_receipt_retention_days ?? 30),
         crm_automation_log_retention_days: String(s.crm_automation_log_retention_days ?? 365),
         crm_internal_notification_retention_days: String(s.crm_internal_notification_retention_days ?? 90),
+        coupon_pending_redemption_ttl_minutes: String(s.coupon_pending_redemption_ttl_minutes ?? 1440),
       });
       setStages((cfg.data.pipeline_stages as CRMRecord[]) ?? []);
       setWeights((cfg.data.scoring_weights as CRMRecord[]) ?? []);
@@ -2720,6 +2720,7 @@ function SettingsSection({ notify }: NotifyProps) {
         crm_webhook_receipt_retention_days: Number(form.crm_webhook_receipt_retention_days),
         crm_automation_log_retention_days: Number(form.crm_automation_log_retention_days),
         crm_internal_notification_retention_days: Number(form.crm_internal_notification_retention_days),
+        coupon_pending_redemption_ttl_minutes: Number(form.coupon_pending_redemption_ttl_minutes),
       });
       notify.setNotice("CRM settings saved.");
       await load();
@@ -2787,6 +2788,7 @@ function SettingsSection({ notify }: NotifyProps) {
           <label>Webhook receipt retention (days)<input type="number" min={1} max={3650} value={form.crm_webhook_receipt_retention_days} onChange={(e) => setForm({ ...form, crm_webhook_receipt_retention_days: e.target.value })} /></label>
           <label>Automation log retention (days)<input type="number" min={1} max={3650} value={form.crm_automation_log_retention_days} onChange={(e) => setForm({ ...form, crm_automation_log_retention_days: e.target.value })} /></label>
           <label>Internal notification retention (days)<input type="number" min={1} max={3650} value={form.crm_internal_notification_retention_days} onChange={(e) => setForm({ ...form, crm_internal_notification_retention_days: e.target.value })} /></label>
+          <label>Pending coupon redemption TTL (minutes)<input type="number" min={1} max={525600} value={form.coupon_pending_redemption_ttl_minutes} onChange={(e) => setForm({ ...form, coupon_pending_redemption_ttl_minutes: e.target.value })} /></label>
           <label style={{ gridColumn: "1 / -1" }}>Automation rules (JSON)<textarea rows={7} value={form.automation_rules} onChange={(e) => setForm({ ...form, automation_rules: e.target.value })} /></label>
           <label style={{ gridColumn: "1 / -1" }}>Default sequence steps (JSON)<textarea rows={7} value={form.default_sequence} onChange={(e) => setForm({ ...form, default_sequence: e.target.value })} /></label>
           <label style={{ gridColumn: "1 / -1" }}>Discovery fields (JSON array of key/label/type)<textarea rows={9} value={form.discovery_fields} onChange={(e) => setForm({ ...form, discovery_fields: e.target.value })} /></label>

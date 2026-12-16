@@ -301,6 +301,7 @@ func (a *API) handleCRMUpdateSettings(w http.ResponseWriter, r *http.Request, p 
 		"crm_event_retention_days": true, "crm_tracking_link_grace_days": true,
 		"crm_webhook_receipt_retention_days": true, "crm_automation_log_retention_days": true,
 		"crm_internal_notification_retention_days": true,
+		"coupon_pending_redemption_ttl_minutes":    true,
 	}
 	parsed := map[string]any{}
 	for key, raw := range req {
@@ -357,6 +358,12 @@ func (a *API) handleCRMUpdateSettings(w http.ResponseWriter, r *http.Request, p 
 			n, ok := value.(float64)
 			if !ok || n < 1 || n > 3650 {
 				a.fail(w, r, invalid(key, "INVALID", "Value must be between 1 and 3650 days."))
+				return
+			}
+		case "coupon_pending_redemption_ttl_minutes":
+			n, ok := value.(float64)
+			if !ok || n < 1 || n > 525600 {
+				a.fail(w, r, invalid(key, "INVALID", "Value must be between 1 and 525600 minutes."))
 				return
 			}
 		case "signup_unmatched_action":

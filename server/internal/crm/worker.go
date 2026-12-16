@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sewio/sewio/internal/notify"
+	"github.com/sewio/sewio/internal/observability"
+	"github.com/sewio/sewio/internal/sendlimit"
 )
 
 // SequenceStep is one email in an automated follow-up sequence.
@@ -77,8 +79,11 @@ func (w *Worker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("crm worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "crm")
+			err := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("crm", err)
+			if err != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "crm worker", "correlation_id", corrID, "error", err)
 			}
 		}
 	}
@@ -87,6 +92,7 @@ func (w *Worker) Run(ctx context.Context) {
 // ProcessOnce delivers due campaign emails, sends follow-up reminders, runs
 // engagement automation and flushes queued internal notifications.
 func (w *Worker) ProcessOnce(ctx context.Context) error {
+	ctx, _ = observability.WorkerContext(ctx, "crm")
 	if err := w.ProcessCampaignsOnce(ctx); err != nil {
 		return err
 	}
@@ -94,6 +100,9 @@ func (w *Worker) ProcessOnce(ctx context.Context) error {
 		return err
 	}
 	if err := w.ProcessRemindersOnce(ctx); err != nil {
+		return err
+	}
+	if err := w.ProcessCouponExpiryOnce(ctx); err != nil {
 		return err
 	}
 	return w.ProcessInternalNotificationsOnce(ctx)
@@ -454,6 +463,24 @@ func (w *Worker) processRecipient(ctx context.Context, c campaignRow, recipientI
 		Scan(&toEmail, &renderedSubject, &renderedBody, &renderedHTML); err != nil {
 		return err
 	}
+	policy := sendlimit.LoadPolicy(ctx, w.pool)
+	allowed, limitErr := sendlimit.Acquire(ctx, w.pool, policy.RateLimitPerMinute)
+	if limitErr != nil || !allowed {
+		if limitErr != nil {
+			slog.ErrorContext(ctx, "crm campaign send limit check failed", "email_log_id", logID,
+				"correlation_id", observability.CorrelationID(ctx), "error", limitErr)
+		} else {
+			observability.IncCounter("sewio_send_limit_rejections_total", map[string]string{"worker": "crm_campaign"}, 1)
+		}
+		_, _ = w.pool.Exec(ctx, `
+			UPDATE crm_email_logs SET status='queued', delivery_status='queued',
+			       attempt_count=GREATEST(attempt_count-1,0), updated_at=now()
+			WHERE id=$1 AND status='sending'`, logID)
+		_, _ = w.pool.Exec(ctx, `
+			UPDATE crm_campaign_recipients SET next_send_at=$2, updated_at=now() WHERE id=$1`,
+			recipientID, now.Add(time.Minute))
+		return nil
+	}
 	providerID, sendErr := w.sender.Send(ctx, notify.Message{
 		To: toEmail, Subject: renderedSubject, Body: renderedBody, HTMLBody: renderedHTML,
 		Reference: idempotencyKey, From: "", UnsubscribeURL: unsubscribeHeader,
@@ -470,6 +497,8 @@ func (w *Worker) processRecipient(ctx context.Context, c campaignRow, recipientI
 	_, _ = w.pool.Exec(ctx, `
 		UPDATE crm_email_logs SET status='sent', delivery_status='accepted', provider=$2, provider_message_id=$3, sent_at=now(),
 		       last_error=NULL, updated_at=now() WHERE id=$1`, logID, w.sender.Channel(), providerID)
+	slog.InfoContext(ctx, "crm campaign email accepted", "worker", "crm", "email_log_id", logID,
+		"lead_id", leadID, "campaign_id", c.id, "correlation_id", observability.CorrelationID(ctx))
 	if coupon == nil && c.couponCampaignID != nil && *c.couponCampaignID != "" {
 		coupon = w.loadCouponForLead(ctx, leadID, *c.couponCampaignID)
 	}
@@ -752,6 +781,19 @@ func (w *Worker) ProcessRemindersOnce(ctx context.Context) error {
 	}
 	for _, r := range due {
 		for _, a := range admins {
+			if w.sender != nil {
+				policy := sendlimit.LoadPolicy(ctx, w.pool)
+				allowed, limitErr := sendlimit.Acquire(ctx, w.pool, policy.RateLimitPerMinute)
+				if limitErr != nil {
+					slog.ErrorContext(ctx, "crm reminder send limit check failed", "follow_up_id", r.id,
+						"correlation_id", observability.CorrelationID(ctx), "error", limitErr)
+					return nil
+				}
+				if !allowed {
+					observability.IncCounter("sewio_send_limit_rejections_total", map[string]string{"worker": "crm_reminder"}, 1)
+					return nil
+				}
+			}
 			var deliveryID string
 			err := w.pool.QueryRow(ctx, `
 				INSERT INTO crm_reminder_deliveries (follow_up_id, kind, recipient_email, recipient_user_id)

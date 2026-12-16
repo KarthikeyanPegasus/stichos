@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sewio/sewio/internal/notify"
+	"github.com/sewio/sewio/internal/observability"
+	"github.com/sewio/sewio/internal/sendlimit"
 )
 
 type QueueWorker struct {
@@ -35,8 +37,11 @@ func (w *QueueWorker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := w.ProcessOnce(ctx); err != nil && ctx.Err() == nil {
-				slog.Error("notification queue worker", "error", err)
+			cycleCtx, corrID := observability.WorkerContext(ctx, "notification_queue")
+			err := w.ProcessOnce(cycleCtx)
+			observability.RecordWorkerRun("notification_queue", err)
+			if err != nil && ctx.Err() == nil {
+				slog.ErrorContext(cycleCtx, "notification queue worker", "correlation_id", corrID, "error", err)
 			}
 		}
 	}
@@ -78,6 +83,7 @@ type queueRow struct {
 }
 
 func (w *QueueWorker) ProcessOnce(ctx context.Context) error {
+	ctx, corrID := observability.WorkerContext(ctx, "notification_queue")
 	settings := loadQueueSettings(ctx, w.pool)
 	tx, err := w.pool.Begin(ctx)
 	if err != nil {
@@ -85,26 +91,7 @@ func (w *QueueWorker) ProcessOnce(ctx context.Context) error {
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 
-	var sentThisMinute int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM notification_queue
-		WHERE channel='email' AND status='sent' AND sent_at >= date_trunc('minute', now())`).Scan(&sentThisMinute); err != nil {
-		return err
-	}
-	if sentThisMinute >= settings.RateLimitPerMinute {
-		if _, err := tx.Exec(ctx, `
-			UPDATE notification_queue
-			SET next_attempt_at = GREATEST(next_attempt_at, date_trunc('minute', now()) + interval '1 minute'),
-			    updated_at = now()
-			WHERE status='queued' AND channel='email' AND next_attempt_at <= now()`); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	}
 	limit := 50
-	if remaining := settings.RateLimitPerMinute - sentThisMinute; remaining < limit {
-		limit = remaining
-	}
 	rows, err := tx.Query(ctx, `
 		SELECT id, tenant_id, event_key, COALESCE(template_key,''), channel, recipient_type, recipient_name,
 		       destination, subject, html_body, text_body, idempotency_key, attempts, max_attempts
@@ -144,11 +131,35 @@ func (w *QueueWorker) ProcessOnce(ctx context.Context) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
+	w.observeQueueDepth(ctx)
+	if len(due) > 0 {
+		slog.InfoContext(ctx, "notification queue batch", "worker", "notification_queue",
+			"correlation_id", corrID, "due", len(due), "rate_limit_per_minute", settings.RateLimitPerMinute)
+	}
 
 	for _, item := range due {
-		w.processItem(ctx, item, settings)
+		itemCtx := observability.WithCorrelationID(ctx, corrID)
+		w.processItem(itemCtx, item, settings)
 	}
 	return nil
+}
+
+func (w *QueueWorker) observeQueueDepth(ctx context.Context) {
+	rows, err := w.pool.Query(ctx, `
+		SELECT channel, status, count(*) FROM notification_queue GROUP BY channel, status`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var channel, status string
+		var count int
+		if err := rows.Scan(&channel, &status, &count); err != nil {
+			return
+		}
+		observability.SetGauge("sewio_notification_queue_depth",
+			map[string]string{"channel": channel, "status": status}, float64(count))
+	}
 }
 
 func truncateError(err error) string {
@@ -175,11 +186,18 @@ func validEmail(value string) bool {
 }
 
 func (w *QueueWorker) recordAttempt(ctx context.Context, item queueRow, status, provider, messageID, code, detail string) {
-	_, _ = w.pool.Exec(ctx, `
+	_, err := w.pool.Exec(ctx, `
 		INSERT INTO notification_queue_attempts
 			(queue_id, attempt, status, provider, provider_message_id, error_code, error_detail_redacted)
 		VALUES ($1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,''),NULLIF($7,''))`,
 		item.id, item.attempts, status, provider, messageID, code, detail)
+	if err == nil {
+		labels := map[string]string{"channel": item.channel, "status": status}
+		if code != "" {
+			labels["error_code"] = code
+		}
+		observability.IncCounter("sewio_notification_queue_attempts_total", labels, 1)
+	}
 }
 
 func (w *QueueWorker) markDeadLetter(ctx context.Context, item queueRow, code, detail string) {
@@ -219,6 +237,18 @@ func (w *QueueWorker) processItem(ctx context.Context, item queueRow, settings q
 		w.scheduleRetry(ctx, item, settings, "provider_not_configured", detail)
 		return
 	}
+	allowed, limitErr := sendlimit.Acquire(ctx, w.pool, settings.RateLimitPerMinute)
+	if limitErr != nil {
+		slog.ErrorContext(ctx, "notification send limit check failed", "queue_id", item.id,
+			"correlation_id", observability.CorrelationID(ctx), "error", limitErr)
+		w.scheduleRateLimited(ctx, item)
+		return
+	}
+	if !allowed {
+		observability.IncCounter("sewio_send_limit_rejections_total", map[string]string{"worker": "notification_queue"}, 1)
+		w.scheduleRateLimited(ctx, item)
+		return
+	}
 	sendCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	messageID, err := sender.Send(sendCtx, notify.Message{
 		To: item.destination, Subject: item.subject, Body: item.textBody, HTMLBody: item.htmlBody,
@@ -246,6 +276,20 @@ func (w *QueueWorker) processItem(ctx context.Context, item queueRow, settings q
 		return
 	}
 	w.recordAttempt(ctx, item, "sent", sender.Channel(), messageID, "", "")
+}
+
+func (w *QueueWorker) scheduleRateLimited(ctx context.Context, item queueRow) {
+	_, err := w.pool.Exec(ctx, `
+		UPDATE notification_queue
+		SET status='queued', attempts=GREATEST(attempts-1,0),
+		    next_attempt_at=date_trunc('minute', now()) + interval '1 minute',
+		    last_error='rate_limited', locked_at=NULL, updated_at=now()
+		WHERE id=$1`, item.id)
+	if err != nil {
+		slog.ErrorContext(ctx, "reschedule rate-limited notification", "queue_id", item.id,
+			"correlation_id", observability.CorrelationID(ctx), "error", err)
+	}
+	w.recordAttempt(ctx, item, "rate_limited", item.channel, "", "rate_limited", "Global email rate limit reached")
 }
 
 func (w *QueueWorker) scheduleRetry(ctx context.Context, item queueRow, settings queueSettings, code, detail string) {
