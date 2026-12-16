@@ -363,7 +363,7 @@ const leadSelectColumns = `
 	c.name AS company_name, c.website AS company_website, c.city, c.state, c.country,
 	c.business_category, c.company_size, c.employee_count,
 	l.contact_name, l.designation, l.email::text AS email, l.phone, l.whatsapp,
-	l.source, l.source_url, l.original_lead_score, l.current_lead_score, l.manual_score, l.score_source,
+	l.source, l.source_url, l.original_lead_score, l.current_lead_score, l.engagement_score, l.manual_score, l.score_source,
 	l.assigned_to::text AS assigned_to, u.display_name AS assigned_to_name,
 	l.status_code, s.name AS status_name, l.priority, l.qualification_label,
 	l.discovery, l.discovery_verified,
@@ -454,6 +454,25 @@ func (a *API) loadCRMLead(ctx context.Context, id string) (map[string]any, error
 			e.subject, e.status, e.provider, e.provider_message_id, e.attempt_count, e.last_error,
 			e.scheduled_for, e.sent_at, e.bounced_at, e.created_at
 			FROM crm_email_logs e WHERE e.lead_id=$1 ORDER BY e.created_at DESC LIMIT 100`,
+		"attributions": `SELECT sa.id::text AS id, sa.registered_email::text AS registered_email, sa.tenant_id::text AS tenant_id,
+			sa.status, sa.match_method, sa.registration_source, sa.attribution_model, sa.attribution_window_days,
+			sa.attributed_campaign_id::text AS attributed_campaign_id, cp.name AS attributed_campaign_name,
+			sa.coupon_code, sa.first_touch_clicked_at, sa.last_touch_clicked_at, sa.signup_at
+			FROM crm_signup_attributions sa LEFT JOIN crm_campaigns cp ON cp.id=sa.attributed_campaign_id
+			WHERE sa.lead_id=$1 OR sa.token_lead_id=$1 ORDER BY sa.created_at DESC`,
+		"coupon_assignments": `SELECT a.id::text AS id, a.coupon_id::text AS coupon_id, c.code, a.coupon_campaign_id::text AS coupon_campaign_id,
+			cc.name AS coupon_campaign_name, a.status, a.assigned_at, a.emailed_at, a.clicked_at, a.applied_at, a.redeemed_at
+			FROM crm_coupon_assignments a JOIN crm_coupons c ON c.id=a.coupon_id
+			JOIN crm_coupon_campaigns cc ON cc.id=a.coupon_campaign_id
+			WHERE a.lead_id=$1 ORDER BY a.assigned_at DESC`,
+		"coupon_redemptions": `SELECT r.id::text AS id, r.coupon_code, r.coupon_campaign_id::text AS coupon_campaign_id,
+			cc.name AS coupon_campaign_name, r.tenant_id::text AS tenant_id, r.plan_code, r.billing_frequency,
+			r.original_price::float8 AS original_price, r.discount_applied::float8 AS discount_applied,
+			r.final_price::float8 AS final_price, r.payment_status, r.redemption_status,
+			r.applied_at, r.redeemed_at, r.payment_completed_at
+			FROM crm_coupon_redemptions r JOIN crm_coupon_campaigns cc ON cc.id=r.coupon_campaign_id
+			WHERE r.lead_id=$1 OR (r.tenant_id IS NOT NULL AND r.tenant_id=(SELECT conversion_tenant_id FROM crm_leads WHERE id=$1))
+			ORDER BY r.created_at DESC`,
 		"conversion": `SELECT cv.id::text AS id, cv.tenant_id::text AS tenant_id, t.display_name AS tenant_name, t.slug AS tenant_slug,
 			cv.plan_code, cv.plan_name, cv.subscription_value::float8 AS subscription_value, cv.payment_status,
 			cv.acquisition_source, cv.converted_at, cv.notes
@@ -1202,6 +1221,12 @@ func (a *API) handleCRMConvertLead(w http.ResponseWriter, r *http.Request, p ide
 			id, nullableString(req.Notes), map[string]any{"tenant_id": req.TenantID, "plan_code": planCode, "payment_status": paymentStatus}, p.User.ID); err != nil {
 			return err
 		}
+		if err := syncConversionAttributionTx(r.Context(), tx, id, req.TenantID, req.SubscriptionValue, paymentStatus, planCode, time.Now()); err != nil {
+			return err
+		}
+		if _, err := recalculateEngagementScore(r.Context(), tx, id); err != nil {
+			return err
+		}
 		return crmAudit(r.Context(), tx, p, "crm.lead_converted", "crm_lead", id,
 			map[string]any{"status_code": currentStatus},
 			map[string]any{"status_code": "converted", "tenant_id": req.TenantID, "plan_code": planCode,
@@ -1287,6 +1312,16 @@ func (a *API) handleCRMUpdateConversion(w http.ResponseWriter, r *http.Request, 
 				notes=COALESCE($6, notes)
 			WHERE lead_id=$1`,
 			id, req.SubscriptionValue, nullableStringPtr(req.PaymentStatus), nullableStringPtr(req.PlanCode), planName, nullableStringPtr(req.Notes)); err != nil {
+			return err
+		}
+		effectivePayment := ""
+		if req.PaymentStatus != nil {
+			effectivePayment = *req.PaymentStatus
+		}
+		if err := syncConversionAttributionTx(r.Context(), tx, id, tenantID, req.SubscriptionValue, effectivePayment, valueOrEmpty(req.PlanCode), time.Now()); err != nil {
+			return err
+		}
+		if _, err := recalculateEngagementScore(r.Context(), tx, id); err != nil {
 			return err
 		}
 		return crmAudit(r.Context(), tx, p, "crm.conversion_updated", "crm_lead", id, nil, req, "")

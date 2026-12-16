@@ -95,11 +95,13 @@ func (a *API) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 }
 
 type registerRequest struct {
-	Email        string `json:"email"`
-	Password     string `json:"password"`
-	DisplayName  string `json:"display_name"`
-	BusinessName string `json:"business_name"`
-	ReferralCode string `json:"referral_code"`
+	Email            string `json:"email"`
+	Password         string `json:"password"`
+	DisplayName      string `json:"display_name"`
+	BusinessName     string `json:"business_name"`
+	ReferralCode     string `json:"referral_code"`
+	AttributionToken string `json:"attribution_token"`
+	CouponCode       string `json:"coupon_code"`
 }
 
 func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +154,21 @@ func (a *API) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.ReferralCode != "" {
 		_ = partners.Attribute(r.Context(), a.pool, principal.ActiveTenant.ID, req.ReferralCode)
+	}
+	// Signup attribution and coupon application never block registration.
+	attrToken := strings.TrimSpace(req.AttributionToken)
+	if attrToken == "" {
+		if c, err := r.Cookie("sewio_satt"); err == nil {
+			attrToken = strings.TrimSpace(c.Value)
+		}
+	}
+	if principal.ActiveTenant != nil {
+		a.attributeCRMSignup(r.Context(), crmSignupInput{
+			UserID: principal.User.ID, TenantID: principal.ActiveTenant.ID,
+			Email: principal.User.Email, DisplayName: principal.User.DisplayName,
+			BusinessName: req.BusinessName, AttributionToken: attrToken,
+			CouponCode: req.CouponCode, RegistrationSource: "email_password",
+		})
 	}
 	a.setSessionCookie(w, r, token, principal.ExpiresAt)
 	response := newAuthResponse(token, principal)

@@ -243,6 +243,7 @@ func TemplateVariablesFromListing() []string {
 	return []string{
 		"company_name", "contact_name", "sewio_website", "offer_name",
 		"offered_price", "demo_date", "trial_expiry_date", "sales_contact",
+		"coupon_code", "coupon_discount", "coupon_expiry", "coupon_campaign", "coupon_redemption_url",
 	}
 }
 

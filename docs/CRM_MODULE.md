@@ -1,5 +1,9 @@
 # Sewio Sales & CRM (Super Admin Module)
 
+> Extension: email engagement tracking, signup attribution, coupon campaigns
+> and campaign analytics are documented in
+> [`CRM_ENGAGEMENT_COUPONS.md`](CRM_ENGAGEMENT_COUPONS.md).
+
 The Sales & CRM module is a platform-scoped capability inside the existing Sewio
 Super Admin console. It manages the full acquisition lifecycle from an imported
 prospect workbook to a converted, paying Sewio tenant, without duplicating the
@@ -302,3 +306,7 @@ time, default sequence, discovery fields, templates and scoring weights live in
 - **Reminder channels**: reminders are delivered by email and surfaced on the
   dashboard/Follow-ups views; in-app notifications for the separate tenant
   notification inbox are not duplicated for platform admins.
+- **Engagement/coupons extension**: see
+  [`CRM_ENGAGEMENT_COUPONS.md`](CRM_ENGAGEMENT_COUPONS.md) for the added
+  tracking, attribution, coupon, analytics and privacy implementation and its
+  known limitations.

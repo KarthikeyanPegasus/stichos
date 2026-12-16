@@ -54,6 +54,8 @@ type Config struct {
 	MetricsToken             string
 	RazorpayKeyID            string
 	RazorpayKeySecret        string
+	CRMEmailWebhookSecret    string
+	CRMEmailWebhookUser      string
 
 	GoogleClientID     string
 	GoogleClientSecret string
@@ -205,6 +207,8 @@ func Load() (Config, error) {
 		MetricsToken:             strings.TrimSpace(os.Getenv("METRICS_TOKEN")),
 		RazorpayKeyID:            strings.TrimSpace(os.Getenv("RAZORPAY_KEY_ID")),
 		RazorpayKeySecret:        strings.TrimSpace(os.Getenv("RAZORPAY_KEY_SECRET")),
+		CRMEmailWebhookSecret:    strings.TrimSpace(os.Getenv("CRM_EMAIL_WEBHOOK_SECRET")),
+		CRMEmailWebhookUser:      strings.TrimSpace(os.Getenv("CRM_EMAIL_WEBHOOK_USER")),
 		GoogleClientID:           os.Getenv("GOOGLE_CLIENT_ID"),
 		GoogleClientSecret:       os.Getenv("GOOGLE_CLIENT_SECRET"),
 		GoogleRedirectURL:        getenv("GOOGLE_REDIRECT_URL", "http://localhost:8080/api/v1/auth/google/callback"),

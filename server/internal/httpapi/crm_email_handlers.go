@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -199,14 +200,19 @@ func (a *API) handleCRMDeleteEmailTemplate(w http.ResponseWriter, r *http.Reques
 func (a *API) crmTemplateVars(ctx context.Context, leadID string, overrides map[string]string, sample bool) (map[string]string, error) {
 	settings, _ := loadCRMSettings(ctx, a.pool)
 	vars := map[string]string{
-		"company_name":      "",
-		"contact_name":      "",
-		"sewio_website":     settingString(settings, "sewio_website", a.cfg.FrontendURL),
-		"offer_name":        "",
-		"offered_price":     "",
-		"demo_date":         "",
-		"trial_expiry_date": "",
-		"sales_contact":     "Sewio Sales Team",
+		"company_name":          "",
+		"contact_name":          "",
+		"sewio_website":         settingString(settings, "sewio_website", a.cfg.FrontendURL),
+		"offer_name":            "",
+		"offered_price":         "",
+		"demo_date":             "",
+		"trial_expiry_date":     "",
+		"sales_contact":         "Sewio Sales Team",
+		"coupon_code":           "",
+		"coupon_discount":       "",
+		"coupon_expiry":         "",
+		"coupon_campaign":       "",
+		"coupon_redemption_url": "",
 	}
 	if sample {
 		vars["company_name"] = "ABC Garments"
@@ -215,6 +221,11 @@ func (a *API) crmTemplateVars(ctx context.Context, leadID string, overrides map[
 		vars["offered_price"] = "INR 3,499 / month"
 		vars["demo_date"] = time.Now().AddDate(0, 0, 3).Format("02 Jan 2006 11:00")
 		vars["trial_expiry_date"] = time.Now().AddDate(0, 0, 14).Format("02 Jan 2006")
+		vars["coupon_code"] = "SEWIO20"
+		vars["coupon_discount"] = "20% off"
+		vars["coupon_expiry"] = time.Now().AddDate(0, 0, 30).Format("02 Jan 2006")
+		vars["coupon_campaign"] = "Launch Offer"
+		vars["coupon_redemption_url"] = a.cfg.FrontendURL + "/?signup=1&coupon=SEWIO20"
 	}
 	if leadID != "" {
 		var companyName, contactName string
@@ -262,14 +273,61 @@ func (a *API) crmTemplateVars(ctx context.Context, leadID string, overrides map[
 	return vars, nil
 }
 
+// applyCouponVars resolves coupon email variables for preview/test. For unique
+// coupons with a real lead it uses the lead's existing assignment; previews
+// without an assignment show a clearly marked sample code without persisting it.
+func (a *API) applyCouponVars(ctx context.Context, vars map[string]string, leadID, couponCampaignID string, sample bool) error {
+	couponCampaignID = strings.TrimSpace(couponCampaignID)
+	if couponCampaignID == "" {
+		return nil
+	}
+	var name, mode, discountType string
+	var discountValue float64
+	var expiresAt *time.Time
+	var prefix string
+	if err := a.pool.QueryRow(ctx, `
+		SELECT name, mode, discount_type, discount_value::float8, expires_at, COALESCE(code_prefix,'')
+		FROM crm_coupon_campaigns WHERE id=$1`, couponCampaignID).
+		Scan(&name, &mode, &discountType, &discountValue, &expiresAt, &prefix); err != nil {
+		return invalid("coupon_campaign_id", "NOT_FOUND", "Coupon campaign does not exist.")
+	}
+	code := ""
+	if mode == "shared" {
+		_ = a.pool.QueryRow(ctx, `
+			SELECT code FROM crm_coupons WHERE coupon_campaign_id=$1 AND mode='shared'
+			ORDER BY created_at LIMIT 1`, couponCampaignID).Scan(&code)
+	} else if leadID != "" {
+		_ = a.pool.QueryRow(ctx, `
+			SELECT c.code FROM crm_coupons c
+			WHERE c.coupon_campaign_id=$1 AND c.mode='unique' AND c.lead_id=$2
+			ORDER BY c.created_at DESC LIMIT 1`, couponCampaignID, leadID).Scan(&code)
+	}
+	if code == "" {
+		if !sample {
+			return invalid("coupon_code", "COUPON_NOT_ASSIGNED", "This lead has no assigned coupon yet for the selected coupon campaign. Generate/assign coupons first.")
+		}
+		code = crm.GenerateCouponCode(prefix, 5)
+	}
+	vars["coupon_code"] = code
+	vars["coupon_discount"] = crm.FormatCouponDiscount(discountType, discountValue)
+	vars["coupon_campaign"] = name
+	vars["coupon_expiry"] = ""
+	if expiresAt != nil {
+		vars["coupon_expiry"] = expiresAt.Format("02 Jan 2006")
+	}
+	vars["coupon_redemption_url"] = a.cfg.FrontendURL + "/?signup=1&coupon=" + url.QueryEscape(code)
+	return nil
+}
+
 func (a *API) handleCRMPreviewEmailTemplate(w http.ResponseWriter, r *http.Request, p identity.Principal) {
 	if !requirePlatformAdmin(w, r, p) {
 		return
 	}
 	id := r.PathValue("id")
 	var req struct {
-		LeadID    string            `json:"lead_id"`
-		Variables map[string]string `json:"variables"`
+		LeadID           string            `json:"lead_id"`
+		CouponCampaignID string            `json:"coupon_campaign_id"`
+		Variables        map[string]string `json:"variables"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		a.fail(w, r, err)
@@ -285,8 +343,13 @@ func (a *API) handleCRMPreviewEmailTemplate(w http.ResponseWriter, r *http.Reque
 		a.fail(w, r, invalid("lead_id", "INVALID", "Lead is invalid."))
 		return
 	}
-	vars, err := a.crmTemplateVars(r.Context(), req.LeadID, req.Variables, req.LeadID == "")
+	sample := req.LeadID == ""
+	vars, err := a.crmTemplateVars(r.Context(), req.LeadID, req.Variables, sample)
 	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if err := a.applyCouponVars(r.Context(), vars, req.LeadID, req.CouponCampaignID, sample); err != nil {
 		a.fail(w, r, err)
 		return
 	}
@@ -305,9 +368,10 @@ func (a *API) handleCRMTestEmailTemplate(w http.ResponseWriter, r *http.Request,
 	}
 	id := r.PathValue("id")
 	var req struct {
-		To        string            `json:"to"`
-		LeadID    string            `json:"lead_id"`
-		Variables map[string]string `json:"variables"`
+		To               string            `json:"to"`
+		LeadID           string            `json:"lead_id"`
+		CouponCampaignID string            `json:"coupon_campaign_id"`
+		Variables        map[string]string `json:"variables"`
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		a.fail(w, r, err)
@@ -328,8 +392,13 @@ func (a *API) handleCRMTestEmailTemplate(w http.ResponseWriter, r *http.Request,
 		a.fail(w, r, errNotFound)
 		return
 	}
-	vars, err := a.crmTemplateVars(r.Context(), req.LeadID, req.Variables, req.LeadID == "")
+	sample := req.LeadID == "" && req.CouponCampaignID == ""
+	vars, err := a.crmTemplateVars(r.Context(), req.LeadID, req.Variables, sample)
 	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if err := a.applyCouponVars(r.Context(), vars, req.LeadID, req.CouponCampaignID, req.LeadID == ""); err != nil {
 		a.fail(w, r, err)
 		return
 	}
@@ -371,15 +440,25 @@ func (a *API) handleCRMTestEmailTemplate(w http.ResponseWriter, r *http.Request,
 // ---------------------------------------------------------------------------
 
 type campaignInput struct {
-	Name            string             `json:"name"`
-	Description     string             `json:"description"`
-	Timezone        string             `json:"timezone"`
-	DailyLimit      *int               `json:"daily_limit"`
-	QuietHoursStart *int               `json:"quiet_hours_start"`
-	QuietHoursEnd   *int               `json:"quiet_hours_end"`
-	Steps           []crm.SequenceStep `json:"steps"`
-	LeadIDs         []string           `json:"lead_ids"`
-	AudienceFilter  map[string]any     `json:"audience_filter"`
+	Name                 string             `json:"name"`
+	Description          string             `json:"description"`
+	Timezone             string             `json:"timezone"`
+	DailyLimit           *int               `json:"daily_limit"`
+	QuietHoursStart      *int               `json:"quiet_hours_start"`
+	QuietHoursEnd        *int               `json:"quiet_hours_end"`
+	Steps                []crm.SequenceStep `json:"steps"`
+	LeadIDs              []string           `json:"lead_ids"`
+	AudienceFilter       map[string]any     `json:"audience_filter"`
+	CouponCampaignID     *string            `json:"coupon_campaign_id"`
+	OpenTrackingEnabled  *bool              `json:"open_tracking_enabled"`
+	ClickTrackingEnabled *bool              `json:"click_tracking_enabled"`
+}
+
+func boolValueOr(v *bool, fallback bool) bool {
+	if v == nil {
+		return fallback
+	}
+	return *v
 }
 
 func validateStepsTx(ctx context.Context, q crmQuerier, steps []crm.SequenceStep, requireActive bool) ([]crm.SequenceStep, error) {
@@ -417,13 +496,17 @@ func (a *API) handleCRMListCampaigns(w http.ResponseWriter, r *http.Request, p i
 	rows, err := queryMaps(r.Context(), a.pool, `
 		SELECT c.id::text AS id, c.name, c.description, c.status, c.timezone, c.daily_limit,
 		       c.quiet_hours_start, c.quiet_hours_end, c.steps, c.audience_filter,
+		       c.coupon_campaign_id::text AS coupon_campaign_id, cc.name AS coupon_campaign_name,
+		       c.open_tracking_enabled, c.click_tracking_enabled,
 		       c.approved_by::text AS approved_by, c.approved_at, c.activated_by::text AS activated_by,
 		       c.activated_at, c.created_at, c.updated_at, c.cancelled_at,
 		       (SELECT count(*) FROM crm_campaign_recipients r WHERE r.campaign_id=c.id) AS recipient_count,
 		       (SELECT count(*) FROM crm_campaign_recipients r WHERE r.campaign_id=c.id AND r.status='active') AS active_count,
 		       (SELECT count(*) FROM crm_campaign_recipients r WHERE r.campaign_id=c.id AND r.status='completed') AS completed_count,
 		       (SELECT count(*) FROM crm_email_logs l WHERE l.campaign_id=c.id AND l.status='sent') AS sent_count
-		FROM crm_campaigns c ORDER BY c.created_at DESC LIMIT 200`)
+		FROM crm_campaigns c
+		LEFT JOIN crm_coupon_campaigns cc ON cc.id=c.coupon_campaign_id
+		ORDER BY c.created_at DESC LIMIT 200`)
 	if err != nil {
 		a.fail(w, r, err)
 		return
@@ -552,6 +635,22 @@ func (a *API) handleCRMCreateCampaign(w http.ResponseWriter, r *http.Request, p 
 		a.fail(w, r, err)
 		return
 	}
+	couponCampaignID := strings.TrimSpace(valueOrEmpty(in.CouponCampaignID))
+	if couponCampaignID != "" {
+		if !validUUIDOrEmpty(couponCampaignID) {
+			a.fail(w, r, invalid("coupon_campaign_id", "INVALID", "Coupon campaign id is invalid."))
+			return
+		}
+		var exists bool
+		if err := a.pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM crm_coupon_campaigns WHERE id=$1)`, couponCampaignID).Scan(&exists); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		if !exists {
+			a.fail(w, r, invalid("coupon_campaign_id", "NOT_FOUND", "Coupon campaign does not exist."))
+			return
+		}
+	}
 	stepsJSON, _ := json.Marshal(steps)
 	audienceJSON, _ := json.Marshal(in.AudienceFilter)
 	if in.AudienceFilter == nil {
@@ -561,10 +660,12 @@ func (a *API) handleCRMCreateCampaign(w http.ResponseWriter, r *http.Request, p 
 	err = database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(r.Context(), `
 			INSERT INTO crm_campaigns
-				(name, description, timezone, daily_limit, quiet_hours_start, quiet_hours_end, steps, audience_filter, created_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9) RETURNING id::text`,
+				(name, description, timezone, daily_limit, quiet_hours_start, quiet_hours_end, steps, audience_filter,
+				 coupon_campaign_id, open_tracking_enabled, click_tracking_enabled, created_by)
+			VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,NULLIF($9,'')::uuid,$10,$11,$12) RETURNING id::text`,
 			in.Name, nullableString(in.Description), in.Timezone, dailyLimit, quietStart, quietEnd,
-			string(stepsJSON), string(audienceJSON), p.User.ID).Scan(&campaignID); err != nil {
+			string(stepsJSON), string(audienceJSON), couponCampaignID,
+			boolValueOr(in.OpenTrackingEnabled, true), boolValueOr(in.ClickTrackingEnabled, true), p.User.ID).Scan(&campaignID); err != nil {
 			return err
 		}
 		leadIDs := in.LeadIDs
@@ -609,9 +710,13 @@ func (a *API) loadCRMCampaign(ctx context.Context, id string) (map[string]any, e
 	campaign, err := queryOneMap(ctx, a.pool, `
 		SELECT c.id::text AS id, c.name, c.description, c.status, c.timezone, c.daily_limit,
 		       c.quiet_hours_start, c.quiet_hours_end, c.steps, c.audience_filter,
+		       c.coupon_campaign_id::text AS coupon_campaign_id, cc.name AS coupon_campaign_name,
+		       c.open_tracking_enabled, c.click_tracking_enabled,
 		       c.approved_by::text AS approved_by, c.approved_at, c.activated_by::text AS activated_by,
 		       c.activated_at, c.created_by::text AS created_by, c.created_at, c.updated_at, c.cancelled_at
-		FROM crm_campaigns c WHERE c.id=$1`, id)
+		FROM crm_campaigns c
+		LEFT JOIN crm_coupon_campaigns cc ON cc.id=c.coupon_campaign_id
+		WHERE c.id=$1`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -628,8 +733,9 @@ func (a *API) loadCRMCampaign(ctx context.Context, id string) (map[string]any, e
 	}
 	logs, err := queryMaps(ctx, a.pool, `
 		SELECT e.id::text AS id, e.lead_id::text AS lead_id, e.to_email::text AS to_email, e.template_key,
-		       e.subject, e.status, e.provider, e.provider_message_id, e.attempt_count, e.last_error,
-		       e.scheduled_for, e.sent_at, e.bounced_at, e.created_at
+		       e.subject, e.status, e.delivery_status, e.provider, e.provider_message_id, e.attempt_count, e.last_error,
+		       e.bounce_type, e.bounce_reason, e.first_opened_at, e.last_opened_at,
+		       e.scheduled_for, e.sent_at, e.delivered_at, e.bounced_at, e.created_at
 		FROM crm_email_logs e WHERE e.campaign_id=$1 ORDER BY e.created_at DESC LIMIT 200`, id)
 	if err != nil {
 		return nil, err
@@ -657,17 +763,24 @@ func (a *API) handleCRMUpdateCampaign(w http.ResponseWriter, r *http.Request, p 
 	}
 	id := r.PathValue("id")
 	var in struct {
-		Name            *string            `json:"name"`
-		Description     *string            `json:"description"`
-		Timezone        *string            `json:"timezone"`
-		DailyLimit      *int               `json:"daily_limit"`
-		QuietHoursStart *int               `json:"quiet_hours_start"`
-		QuietHoursEnd   *int               `json:"quiet_hours_end"`
-		Steps           []crm.SequenceStep `json:"steps"`
-		LeadIDs         []string           `json:"lead_ids"`
+		Name                 *string            `json:"name"`
+		Description          *string            `json:"description"`
+		Timezone             *string            `json:"timezone"`
+		DailyLimit           *int               `json:"daily_limit"`
+		QuietHoursStart      *int               `json:"quiet_hours_start"`
+		QuietHoursEnd        *int               `json:"quiet_hours_end"`
+		Steps                []crm.SequenceStep `json:"steps"`
+		LeadIDs              []string           `json:"lead_ids"`
+		CouponCampaignID     *string            `json:"coupon_campaign_id"`
+		OpenTrackingEnabled  *bool              `json:"open_tracking_enabled"`
+		ClickTrackingEnabled *bool              `json:"click_tracking_enabled"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		a.fail(w, r, err)
+		return
+	}
+	if in.CouponCampaignID != nil && strings.TrimSpace(*in.CouponCampaignID) != "" && !validUUIDOrEmpty(*in.CouponCampaignID) {
+		a.fail(w, r, invalid("coupon_campaign_id", "INVALID", "Coupon campaign id is invalid."))
 		return
 	}
 	if in.Timezone != nil {
@@ -716,10 +829,16 @@ func (a *API) handleCRMUpdateCampaign(w http.ResponseWriter, r *http.Request, p 
 				name=COALESCE(NULLIF($2,''), name), description=COALESCE($3, description),
 				timezone=COALESCE($4, timezone), daily_limit=COALESCE($5, daily_limit),
 				quiet_hours_start=COALESCE($6, quiet_hours_start), quiet_hours_end=COALESCE($7, quiet_hours_end),
-				steps=COALESCE($8::jsonb, steps), updated_at=now()
+				steps=COALESCE($8::jsonb, steps),
+				coupon_campaign_id=CASE WHEN $9::boolean THEN NULLIF($10,'')::uuid ELSE coupon_campaign_id END,
+				open_tracking_enabled=COALESCE($11, open_tracking_enabled),
+				click_tracking_enabled=COALESCE($12, click_tracking_enabled),
+				updated_at=now()
 			WHERE id=$1`,
 			id, strings.TrimSpace(valueOrEmpty(in.Name)), in.Description, in.Timezone, in.DailyLimit,
-			in.QuietHoursStart, in.QuietHoursEnd, stepsJSON); err != nil {
+			in.QuietHoursStart, in.QuietHoursEnd, stepsJSON,
+			in.CouponCampaignID != nil, strings.TrimSpace(valueOrEmpty(in.CouponCampaignID)),
+			in.OpenTrackingEnabled, in.ClickTrackingEnabled); err != nil {
 			return err
 		}
 		if len(in.LeadIDs) > 0 && status == "draft" {
@@ -769,8 +888,9 @@ func (a *API) handleCRMCampaignAction(w http.ResponseWriter, r *http.Request, p 
 	err := database.WithTx(r.Context(), a.pool, func(tx pgx.Tx) error {
 		var status, timezone string
 		var stepsRaw []byte
-		if err := tx.QueryRow(r.Context(), `SELECT status, timezone, steps FROM crm_campaigns WHERE id=$1 FOR UPDATE`, id).
-			Scan(&status, &timezone, &stepsRaw); err != nil {
+		var couponCampaignID *string
+		if err := tx.QueryRow(r.Context(), `SELECT status, timezone, steps, coupon_campaign_id::text FROM crm_campaigns WHERE id=$1 FOR UPDATE`, id).
+			Scan(&status, &timezone, &stepsRaw, &couponCampaignID); err != nil {
 			if err == pgx.ErrNoRows {
 				return errNotFound
 			}
@@ -785,6 +905,24 @@ func (a *API) handleCRMCampaignAction(w http.ResponseWriter, r *http.Request, p 
 			}
 			if _, err := validateStepsTx(r.Context(), tx, steps, true); err != nil {
 				return err
+			}
+			// Coupon-linked or coupon-variable templates require an active coupon campaign.
+			var couponCampaignStatus string
+			if couponCampaignID != nil && *couponCampaignID != "" {
+				if err := tx.QueryRow(r.Context(), `SELECT status FROM crm_coupon_campaigns WHERE id=$1`, *couponCampaignID).Scan(&couponCampaignStatus); err != nil {
+					return invalid("coupon_campaign_id", "NOT_FOUND", "Coupon campaign no longer exists.")
+				}
+				if couponCampaignStatus != "active" {
+					return invalid("coupon_campaign_id", "COUPON_CAMPAIGN_NOT_ACTIVE", "Activate the linked coupon campaign before activating this email campaign.")
+				}
+			}
+			for _, step := range steps {
+				var subject, body string
+				if err := tx.QueryRow(r.Context(), `SELECT subject, body FROM crm_email_templates WHERE key=$1`, step.TemplateKey).Scan(&subject, &body); err == nil {
+					if strings.Contains(subject+body, "{{coupon_") && (couponCampaignID == nil || *couponCampaignID == "") {
+						return invalid("coupon_campaign_id", "COUPON_REQUIRED", "Template "+step.TemplateKey+" uses coupon variables; link a coupon campaign before activation.")
+					}
+				}
 			}
 			var recipientCount int
 			if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM crm_campaign_recipients WHERE campaign_id=$1`, id).Scan(&recipientCount); err != nil {
@@ -1143,6 +1281,22 @@ func (a *API) applyUnsubscribe(ctx context.Context, token string) (map[string]an
 			WHERE lead_id IN (SELECT id FROM crm_leads WHERE lower(email)=lower($1))
 			  AND status IN ('active','pending','paused')`, email); err != nil {
 			return err
+		}
+		var latestLogID, latestLeadID, latestCampaignID string
+		if err := tx.QueryRow(ctx, `
+			UPDATE crm_email_logs SET status='unsubscribed', updated_at=now()
+			WHERE id = (
+				SELECT id FROM crm_email_logs
+				WHERE lower(to_email)=lower($1) AND status IN ('sent','delivered')
+				ORDER BY created_at DESC LIMIT 1
+			)
+			RETURNING id::text, COALESCE(lead_id::text,''), COALESCE(campaign_id::text,'')`, email).
+			Scan(&latestLogID, &latestLeadID, &latestCampaignID); err == nil {
+			_, _ = tx.Exec(ctx, `
+				INSERT INTO crm_email_events
+					(email_log_id, lead_id, campaign_id, event_type, event_source, metadata)
+				VALUES ($1,NULLIF($2,'')::uuid,NULLIF($3,'')::uuid,'unsubscribed','system',$4)`,
+				latestLogID, latestLeadID, latestCampaignID, stringMustJSON(map[string]any{"email": email}))
 		}
 		if leadID != nil {
 			if _, err := tx.Exec(ctx, `

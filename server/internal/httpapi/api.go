@@ -865,6 +865,26 @@ func New(cfg config.Config, limiter ratelimit.Limiter, pool *pgxpool.Pool, id *i
 	mux.HandleFunc("DELETE /api/v1/platform/notifications/suppressions/{id}", a.auth(a.handlePlatformDeleteNotificationSuppression))
 	mux.HandleFunc("GET /api/v1/public/crm/unsubscribe/{token}", a.handlePublicCRMUnsubscribe)
 	mux.HandleFunc("POST /api/v1/public/crm/unsubscribe/{token}", a.handlePublicCRMUnsubscribe)
+	// Email engagement tracking, signup attribution, coupon validation and provider webhooks
+	mux.HandleFunc("GET /api/v1/public/crm/track/open/{token}", a.handleCRMTrackOpen)
+	mux.HandleFunc("GET /api/v1/public/crm/track/click/{token}", a.handleCRMTrackClick)
+	mux.HandleFunc("POST /api/v1/public/crm/webhooks/email", a.handleCRMEmailWebhook)
+	mux.HandleFunc("POST /api/v1/public/crm/coupons/validate", a.rateLimited(a.handlePublicCRMValidateCoupon))
+	// Coupon campaigns, coupons, redemptions, attribution reconciliation and analytics
+	mux.HandleFunc("GET /api/v1/platform/crm/coupon-campaigns", a.auth(a.handleCRMListCouponCampaigns))
+	mux.HandleFunc("POST /api/v1/platform/crm/coupon-campaigns", a.auth(a.handleCRMCreateCouponCampaign))
+	mux.HandleFunc("GET /api/v1/platform/crm/coupon-campaigns/{id}", a.auth(a.handleCRMGetCouponCampaign))
+	mux.HandleFunc("PATCH /api/v1/platform/crm/coupon-campaigns/{id}", a.auth(a.handleCRMUpdateCouponCampaign))
+	mux.HandleFunc("POST /api/v1/platform/crm/coupon-campaigns/{id}/generate", a.auth(a.handleCRMGenerateCoupons))
+	mux.HandleFunc("GET /api/v1/platform/crm/coupons", a.auth(a.handleCRMListCoupons))
+	mux.HandleFunc("PATCH /api/v1/platform/crm/coupons/{id}", a.auth(a.handleCRMUpdateCoupon))
+	mux.HandleFunc("GET /api/v1/platform/crm/coupon-redemptions", a.auth(a.handleCRMListCouponRedemptions))
+	mux.HandleFunc("GET /api/v1/platform/crm/attributions", a.auth(a.handleCRMListAttributions))
+	mux.HandleFunc("POST /api/v1/platform/crm/attributions/{id}/reconcile", a.auth(a.handleCRMReconcileAttribution))
+	mux.HandleFunc("GET /api/v1/platform/crm/analytics/campaigns", a.auth(a.handleCRMCampaignAnalytics))
+	mux.HandleFunc("GET /api/v1/platform/crm/engagement-weights", a.auth(a.handleCRMListEngagementWeights))
+	mux.HandleFunc("PUT /api/v1/platform/crm/engagement-weights", a.auth(a.handleCRMUpdateEngagementWeights))
+	mux.HandleFunc("GET /api/v1/platform/crm/notifications", a.auth(a.handleCRMListInternalNotifications))
 
 	mux.HandleFunc("GET /api/v1/public/resolve-domain", a.handleResolveDomain)
 

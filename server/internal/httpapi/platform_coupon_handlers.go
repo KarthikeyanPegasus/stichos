@@ -317,6 +317,17 @@ func (a *API) handlePublicCoupon(w http.ResponseWriter, r *http.Request) {
 		&coupon.Description, &coupon.DiscountType, &value, &coupon.MaxRedemptions,
 		&coupon.RedeemedCount, &coupon.StartsAt, &coupon.EndsAt, &coupon.Status, &coupon.CreatedAt)
 	if err != nil {
+		// Fall back to the CRM coupon tables so CRM campaign coupon codes also
+		// validate through the legacy public coupon endpoint.
+		if v, found, checkErr := a.checkCRMCoupon(r.Context(), a.pool, crmCouponCheckInput{Code: code, Now: time.Now()}); checkErr == nil && found && v != nil && v.Valid {
+			writeData(w, http.StatusOK, map[string]any{
+				"id": v.CouponID, "code": v.CouponCode, "description": v.CouponCampaignName,
+				"discount_type": v.DiscountType, "discount_value": v.DiscountValue,
+				"discount_label": v.DiscountLabel, "status": "active", "expires_at": v.ExpiresAt,
+				"valid": true, "crm_coupon": true,
+			}, nil)
+			return
+		}
 		a.fail(w, r, errNotFound)
 		return
 	}

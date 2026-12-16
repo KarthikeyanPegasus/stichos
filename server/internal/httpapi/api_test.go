@@ -62,14 +62,15 @@ func newTestEnvWithLimiter(t *testing.T, oauth *auth.GoogleOAuth, verifier auth.
 	}
 
 	cfg := config.Config{
-		Environment:     "test",
-		DatabaseURL:     dbURL,
-		FrontendURL:     "http://localhost:5173",
-		SessionTTL:      time.Hour,
-		AllowSignup:     true,
-		CookieSecure:    false,
-		UploadDir:       t.TempDir(),
-		ExposeDevTokens: true,
+		Environment:           "test",
+		DatabaseURL:           dbURL,
+		FrontendURL:           "http://localhost:5173",
+		SessionTTL:            time.Hour,
+		AllowSignup:           true,
+		CookieSecure:          false,
+		UploadDir:             t.TempDir(),
+		ExposeDevTokens:       true,
+		CRMEmailWebhookSecret: "test-crm-webhook-secret",
 	}
 	if oauth != nil {
 		cfg.GoogleClientID = "test-client"

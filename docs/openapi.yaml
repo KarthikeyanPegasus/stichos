@@ -8760,6 +8760,48 @@ paths:
         '204':
           description: Invitation revoked
 
+  "/platform/crm/analytics/campaigns":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/analytics/campaigns
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/attributions":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/attributions
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/attributions/{id}/reconcile":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/attributions/{id}/reconcile
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
   "/platform/crm/audit-logs":
     get:
       tags:
@@ -8861,6 +8903,116 @@ paths:
       tags:
       - CRM
       summary: GET /platform/crm/companies/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/coupon-campaigns":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/coupon-campaigns
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/coupon-campaigns
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/coupon-campaigns/{id}":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/coupon-campaigns/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/coupon-campaigns/{id}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/coupon-campaigns/{id}/generate":
+    post:
+      tags:
+      - CRM
+      summary: POST /platform/crm/coupon-campaigns/{id}/generate
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/coupon-redemptions":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/coupon-redemptions
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/coupons":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/coupons
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/coupons/{id}":
+    patch:
+      tags:
+      - CRM
+      summary: PATCH /platform/crm/coupons/{id}
       responses:
         '200':
           description: Successful response
@@ -8985,6 +9137,33 @@ paths:
       tags:
       - CRM
       summary: POST /platform/crm/email-templates/{id}/test
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/platform/crm/engagement-weights":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/engagement-weights
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+    put:
+      tags:
+      - CRM
+      summary: PUT /platform/crm/engagement-weights
       responses:
         '200':
           description: Successful response
@@ -9422,6 +9601,20 @@ paths:
           description: Forbidden
         '404':
           description: Not found
+  "/platform/crm/notifications":
+    get:
+      tags:
+      - CRM
+      summary: GET /platform/crm/notifications
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
   "/platform/crm/offers":
     get:
       tags:
@@ -9641,6 +9834,48 @@ paths:
           description: Forbidden
         '404':
           description: Not found
+  "/public/crm/coupons/validate":
+    post:
+      tags:
+      - CRM
+      summary: POST /public/crm/coupons/validate
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/public/crm/track/click/{token}":
+    get:
+      tags:
+      - CRM
+      summary: GET /public/crm/track/click/{token}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/public/crm/track/open/{token}":
+    get:
+      tags:
+      - CRM
+      summary: GET /public/crm/track/open/{token}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
   "/public/crm/unsubscribe/{token}":
     get:
       tags:
@@ -9659,6 +9894,20 @@ paths:
       tags:
       - CRM
       summary: POST /public/crm/unsubscribe/{token}
+      responses:
+        '200':
+          description: Successful response
+        '400':
+          description: Invalid request
+        '403':
+          description: Forbidden
+        '404':
+          description: Not found
+  "/public/crm/webhooks/email":
+    post:
+      tags:
+      - CRM
+      summary: POST /public/crm/webhooks/email
       responses:
         '200':
           description: Successful response

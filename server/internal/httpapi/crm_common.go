@@ -170,7 +170,7 @@ func recalculateLeadScore(ctx context.Context, q crmQuerier, leadID string) (int
 	}
 	weights := map[string]int{}
 	enabled := map[string]bool{}
-	rows, err := q.Query(ctx, `SELECT factor_key, weight, enabled FROM crm_scoring_weights`)
+	rows, err := q.Query(ctx, `SELECT factor_key, weight, enabled FROM crm_scoring_weights WHERE score_type='fit'`)
 	if err != nil {
 		return 0, err
 	}
@@ -258,13 +258,22 @@ func (a *API) handleCRMGetSettings(w http.ResponseWriter, r *http.Request, p ide
 		return
 	}
 	weights, err := queryMaps(r.Context(), a.pool, `
-		SELECT factor_key, label, description, weight, enabled FROM crm_scoring_weights ORDER BY weight DESC, factor_key`)
+		SELECT factor_key, label, description, weight, enabled, score_type FROM crm_scoring_weights
+		WHERE score_type='fit' ORDER BY weight DESC, factor_key`)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	engagementWeights, err := queryMaps(r.Context(), a.pool, `
+		SELECT factor_key, label, description, weight, enabled, score_type FROM crm_scoring_weights
+		WHERE score_type='engagement' ORDER BY weight DESC, factor_key`)
 	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
 	writeData(w, http.StatusOK, map[string]any{
-		"settings": safe, "pipeline_stages": stages, "scoring_weights": weights,
+		"engagement_weights": engagementWeights,
+		"settings":           safe, "pipeline_stages": stages, "scoring_weights": weights,
 		"template_variables": crm.TemplateVariablesFromListing(),
 		"offer_statuses":     []string{"draft", "sent", "viewed", "negotiation", "accepted", "rejected", "expired"},
 		"feature_statuses":   []string{"requested", "under_evaluation", "planned", "in_development", "available", "rejected"},
@@ -286,6 +295,12 @@ func (a *API) handleCRMUpdateSettings(w http.ResponseWriter, r *http.Request, p 
 		"timezone": true, "quiet_hours_start": true, "quiet_hours_end": true,
 		"daily_send_limit": true, "reminder_hours_before": true,
 		"default_sequence": true, "discovery_fields": true, "sewio_website": true,
+		"attribution_model": true, "attribution_window_days": true,
+		"signup_unmatched_action": true, "tracking_link_ttl_days": true,
+		"open_tracking_enabled": true, "automation_rules": true,
+		"crm_event_retention_days": true, "crm_tracking_link_grace_days": true,
+		"crm_webhook_receipt_retention_days": true, "crm_automation_log_retention_days": true,
+		"crm_internal_notification_retention_days": true,
 	}
 	parsed := map[string]any{}
 	for key, raw := range req {
@@ -330,6 +345,35 @@ func (a *API) handleCRMUpdateSettings(w http.ResponseWriter, r *http.Request, p 
 				return
 			}
 			value = steps
+		case "attribution_model":
+			if value != "first_touch" && value != "last_touch" {
+				a.fail(w, r, invalid(key, "INVALID", "Attribution model must be first_touch or last_touch."))
+				return
+			}
+		case "attribution_window_days", "tracking_link_ttl_days",
+			"crm_event_retention_days", "crm_tracking_link_grace_days",
+			"crm_webhook_receipt_retention_days", "crm_automation_log_retention_days",
+			"crm_internal_notification_retention_days":
+			n, ok := value.(float64)
+			if !ok || n < 1 || n > 3650 {
+				a.fail(w, r, invalid(key, "INVALID", "Value must be between 1 and 3650 days."))
+				return
+			}
+		case "signup_unmatched_action":
+			if value != "record_unattributed" && value != "create_lead" {
+				a.fail(w, r, invalid(key, "INVALID", "Signup unmatched action must be record_unattributed or create_lead."))
+				return
+			}
+		case "open_tracking_enabled":
+			if _, ok := value.(bool); !ok {
+				a.fail(w, r, invalid(key, "INVALID", "Value must be true or false."))
+				return
+			}
+		case "automation_rules":
+			if _, ok := value.(map[string]any); !ok {
+				a.fail(w, r, invalid(key, "INVALID", "Automation rules must be a JSON object."))
+				return
+			}
 		}
 		parsed[key] = value
 	}
@@ -488,7 +532,8 @@ func (a *API) handleCRMListScoringWeights(w http.ResponseWriter, r *http.Request
 		return
 	}
 	rows, err := queryMaps(r.Context(), a.pool, `
-		SELECT factor_key, label, description, weight, enabled FROM crm_scoring_weights ORDER BY weight DESC, factor_key`)
+		SELECT factor_key, label, description, weight, enabled, score_type FROM crm_scoring_weights
+		WHERE score_type='fit' ORDER BY weight DESC, factor_key`)
 	if err != nil {
 		a.fail(w, r, err)
 		return
@@ -526,7 +571,7 @@ func (a *API) handleCRMUpdateScoringWeights(w http.ResponseWriter, r *http.Reque
 			}
 			tag, err := tx.Exec(r.Context(), `
 				UPDATE crm_scoring_weights SET weight=$2, enabled=$3, updated_by=$4, updated_at=now()
-				WHERE factor_key=$1`, item.FactorKey, item.Weight, enabled, p.User.ID)
+				WHERE factor_key=$1 AND score_type='fit'`, item.FactorKey, item.Weight, enabled, p.User.ID)
 			if err != nil {
 				return err
 			}
@@ -554,7 +599,8 @@ func (a *API) handleCRMUpdateScoringWeights(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	rows, err := queryMaps(r.Context(), a.pool, `
-		SELECT factor_key, label, description, weight, enabled FROM crm_scoring_weights ORDER BY weight DESC, factor_key`)
+		SELECT factor_key, label, description, weight, enabled, score_type FROM crm_scoring_weights
+		WHERE score_type='fit' ORDER BY weight DESC, factor_key`)
 	if err != nil {
 		a.fail(w, r, err)
 		return

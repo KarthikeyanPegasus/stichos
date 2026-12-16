@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -100,18 +101,21 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 }
 
 type subscriptionCheckoutPricing struct {
-	ID            string
-	PlanID        string
-	PlanName      string
-	Currency      string
-	Interval      string
-	Price         decimal.Decimal
-	Discount      decimal.Decimal
-	Amount        decimal.Decimal
-	TaxAmount     decimal.Decimal
-	TotalAmount   decimal.Decimal
-	PlaceOfSupply string
-	SupplyType    string
+	ID                 string
+	PlanID             string
+	PlanName           string
+	Currency           string
+	Interval           string
+	Price              decimal.Decimal
+	Discount           decimal.Decimal
+	Amount             decimal.Decimal
+	TaxAmount          decimal.Decimal
+	TotalAmount        decimal.Decimal
+	PlaceOfSupply      string
+	SupplyType         string
+	CRMCouponID        *string
+	CRMCouponCode      string
+	TrialExtensionDays int
 }
 
 func (a *API) createSubscriptionCheckout(ctx context.Context, tenantID, userID, planID, couponCode string) (subscriptionCheckoutPricing, error) {
@@ -120,43 +124,84 @@ func (a *API) createSubscriptionCheckout(ctx context.Context, tenantID, userID, 
 	if planID == "" {
 		return subscriptionCheckoutPricing{}, invalid("plan_id", "REQUIRED", "Choose a plan.")
 	}
-	var priceRaw, currency, interval, taxRateRaw, planName string
+	var priceRaw, currency, interval, taxRateRaw, planName, planCode string
 	if err := a.pool.QueryRow(ctx, `
-		SELECT price::text, currency, billing_interval, tax_rate::text, name FROM plans
-		WHERE id = $1 AND status = 'active'`, planID).Scan(&priceRaw, &currency, &interval, &taxRateRaw, &planName); err != nil {
+		SELECT price::text, currency, billing_interval, tax_rate::text, name, code FROM plans
+		WHERE id = $1 AND status = 'active'`, planID).Scan(&priceRaw, &currency, &interval, &taxRateRaw, &planName, &planCode); err != nil {
 		return subscriptionCheckoutPricing{}, invalid("plan_id", "NOT_FOUND", "Plan was not found.")
 	}
 	price := decimal.RequireFromString(priceRaw)
 	discount := decimal.Zero
 	var couponID *string
+	var crmCouponID *string
+	crmCouponCode := ""
+	trialExtensionDays := 0
 	if couponCode != "" {
-		var id, couponPlanID, discountType, discountValue string
-		var maxRedemptions *int
-		var redeemed int
-		err := a.pool.QueryRow(ctx, `
-			SELECT id, COALESCE(plan_id::text,''), discount_type, discount_value::text,
-			       max_redemptions, redeemed_count
-			FROM plan_coupons
-			WHERE upper(code) = $1 AND status = 'active'
-			  AND (starts_at IS NULL OR starts_at <= now())
-			  AND (ends_at IS NULL OR ends_at >= now())
-			  AND (max_redemptions IS NULL OR redeemed_count < max_redemptions)`,
-			couponCode).Scan(&id, &couponPlanID, &discountType, &discountValue, &maxRedemptions, &redeemed)
+		// Validate CRM coupons first (all CRM discount types and eligibility
+		// rules), falling back to legacy plan_coupons when the code is not in
+		// the CRM coupon tables.
+		var customerEmail string
+		_ = a.pool.QueryRow(ctx, `SELECT email::text FROM users WHERE id=$1`, userID).Scan(&customerEmail)
+		var existingCouponID string
+		_ = a.pool.QueryRow(ctx, `SELECT id::text FROM crm_coupons WHERE upper(code)=upper($1)`, couponCode).Scan(&existingCouponID)
+		excludeID := ""
+		if existingCouponID != "" {
+			_ = a.pool.QueryRow(ctx, `
+				SELECT id::text FROM crm_coupon_redemptions
+				WHERE coupon_id=$1 AND tenant_id=$2 AND redemption_status='applied'
+				  AND subscription_checkout_id IS NULL
+				ORDER BY created_at DESC LIMIT 1`, existingCouponID, tenantID).Scan(&excludeID)
+		}
+		priceForCheck := price
+		validation, found, err := a.checkCRMCoupon(ctx, a.pool, crmCouponCheckInput{
+			Code: couponCode, PlanCode: planCode, BillingFrequency: interval,
+			Email: customerEmail, TenantID: tenantID,
+			ExcludeRedemptionID: excludeID, Price: &priceForCheck, Now: time.Now(),
+		})
 		if err != nil {
-			return subscriptionCheckoutPricing{}, invalid("coupon_code", "INVALID", "This coupon is not active or has expired.")
+			return subscriptionCheckoutPricing{}, err
 		}
-		if couponPlanID != "" && couponPlanID != planID {
-			return subscriptionCheckoutPricing{}, invalid("coupon_code", "PLAN_MISMATCH", "This coupon does not apply to the selected plan.")
-		}
-		couponID = &id
-		value := decimal.RequireFromString(discountValue)
-		if discountType == "percent" {
-			discount = price.Mul(value).Div(decimal.NewFromInt(100))
+		if found {
+			if validation == nil || !validation.Valid {
+				reason := "INVALID"
+				if validation != nil {
+					reason = validation.Reason
+				}
+				return subscriptionCheckoutPricing{}, invalid("coupon_code", reason, "This coupon cannot be applied ("+reason+").")
+			}
+			crmCouponID = &validation.CouponID
+			crmCouponCode = validation.CouponCode
+			discount = validation.Discount
+			trialExtensionDays = validation.TrialExtensionDays
 		} else {
-			discount = value
-		}
-		if discount.GreaterThan(price) {
-			discount = price
+			var id, couponPlanID, discountType, discountValue string
+			var maxRedemptions *int
+			var redeemed int
+			err := a.pool.QueryRow(ctx, `
+				SELECT id, COALESCE(plan_id::text,''), discount_type, discount_value::text,
+				       max_redemptions, redeemed_count
+				FROM plan_coupons
+				WHERE upper(code) = $1 AND status = 'active'
+				  AND (starts_at IS NULL OR starts_at <= now())
+				  AND (ends_at IS NULL OR ends_at >= now())
+				  AND (max_redemptions IS NULL OR redeemed_count < max_redemptions)`,
+				couponCode).Scan(&id, &couponPlanID, &discountType, &discountValue, &maxRedemptions, &redeemed)
+			if err != nil {
+				return subscriptionCheckoutPricing{}, invalid("coupon_code", "INVALID", "This coupon is not active or has expired.")
+			}
+			if couponPlanID != "" && couponPlanID != planID {
+				return subscriptionCheckoutPricing{}, invalid("coupon_code", "PLAN_MISMATCH", "This coupon does not apply to the selected plan.")
+			}
+			couponID = &id
+			value := decimal.RequireFromString(discountValue)
+			if discountType == "percent" {
+				discount = price.Mul(value).Div(decimal.NewFromInt(100))
+			} else {
+				discount = value
+			}
+			if discount.GreaterThan(price) {
+				discount = price
+			}
 		}
 	}
 	amount := price.Sub(discount).Round(2)
@@ -177,15 +222,41 @@ func (a *API) createSubscriptionCheckout(ctx context.Context, tenantID, userID, 
 		PlanID: planID, PlanName: planName, Currency: currency, Interval: interval,
 		Price: price, Discount: discount, Amount: amount, TaxAmount: taxAmount,
 		TotalAmount: totalAmount, PlaceOfSupply: placeOfSupply, SupplyType: supplyType,
+		CRMCouponID: crmCouponID, CRMCouponCode: crmCouponCode, TrialExtensionDays: trialExtensionDays,
 	}
-	if err := a.pool.QueryRow(ctx, `
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return subscriptionCheckoutPricing{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := tx.QueryRow(ctx, `
 		INSERT INTO subscription_checkouts
 			(tenant_id, plan_id, coupon_id, coupon_code, gross_amount, discount_amount, amount,
-			 tax_amount, total_amount, currency, place_of_supply, supply_type, created_by)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),$12,$13) RETURNING id`,
+			 tax_amount, total_amount, currency, place_of_supply, supply_type, created_by,
+			 crm_coupon_id, crm_coupon_code, trial_extension_days)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULLIF($11,''),$12,$13,$14,NULLIF($15,''),$16) RETURNING id`,
 		tenantID, planID, couponID, nullIfEmpty(couponCode), price.StringFixed(4),
 		discount.StringFixed(4), amount.StringFixed(4), taxAmount.StringFixed(4),
-		totalAmount.StringFixed(4), currency, placeOfSupply, supplyType, userID).Scan(&pricing.ID); err != nil {
+		totalAmount.StringFixed(4), currency, placeOfSupply, supplyType, userID,
+		crmCouponID, crmCouponCode, trialExtensionDays).Scan(&pricing.ID); err != nil {
+		return subscriptionCheckoutPricing{}, err
+	}
+	if crmCouponID != nil {
+		var customerEmail string
+		_ = tx.QueryRow(ctx, `SELECT email::text FROM users WHERE id=$1`, userID).Scan(&customerEmail)
+		var subscriptionID string
+		_ = tx.QueryRow(ctx, `SELECT id::text FROM subscriptions WHERE tenant_id=$1 ORDER BY created_at DESC LIMIT 1`, tenantID).Scan(&subscriptionID)
+		priceCopy := price
+		if _, _, _, err := a.applyCRMCouponTx(ctx, tx, crmCouponApplyInput{
+			Code: crmCouponCode, TenantID: tenantID, UserID: userID, Email: customerEmail,
+			PlanCode: planCode, BillingFrequency: interval, SubscriptionID: subscriptionID,
+			CheckoutID: pricing.ID, Price: &priceCopy, ApplyTrialExtension: false,
+			Now: time.Now(), Source: "checkout",
+		}); err != nil {
+			return subscriptionCheckoutPricing{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return subscriptionCheckoutPricing{}, err
 	}
 	return pricing, nil
@@ -212,16 +283,19 @@ func (a *API) activateSubscriptionCheckout(ctx context.Context, tenantID, checko
 	return database.WithTx(ctx, a.pool, func(tx pgx.Tx) error {
 		var planID, currency, interval, status, planName, amount, taxAmount, totalAmount, supplyType string
 		var taxRate, placeOfSupply *string
-		var couponID *string
+		var couponID, crmCouponID, crmCouponCode *string
+		var trialExtensionDays int
 		err := tx.QueryRow(ctx, `
 			SELECT sc.plan_id, sc.currency, sc.status, sc.coupon_id, p.billing_interval, p.name,
 			       sc.amount::text, sc.tax_amount::text, sc.total_amount::text,
-			       p.tax_rate::text, sc.place_of_supply, sc.supply_type
+			       p.tax_rate::text, sc.place_of_supply, sc.supply_type,
+			       sc.crm_coupon_id::text, sc.crm_coupon_code, sc.trial_extension_days
 			FROM subscription_checkouts sc
 			JOIN plans p ON p.id = sc.plan_id
 			WHERE sc.tenant_id = $1 AND sc.id = $2 FOR UPDATE`, tenantID, checkoutID).
 			Scan(&planID, &currency, &status, &couponID, &interval, &planName, &amount, &taxAmount,
-				&totalAmount, &taxRate, &placeOfSupply, &supplyType)
+				&totalAmount, &taxRate, &placeOfSupply, &supplyType,
+				&crmCouponID, &crmCouponCode, &trialExtensionDays)
 		if err != nil {
 			return err
 		}
@@ -250,6 +324,14 @@ func (a *API) activateSubscriptionCheckout(ctx context.Context, tenantID, checko
 			tenantID, subscriptionID, planID, "checkout", nullIfEmpty(providerOrderID)).
 			Scan(&periodStart, &periodEnd); err != nil {
 			return err
+		}
+		if trialExtensionDays > 0 {
+			if err := tx.QueryRow(ctx, `
+				UPDATE subscriptions SET period_end = period_end + ($3 || ' days')::interval, updated_at=now()
+				WHERE tenant_id=$1 AND id=$2 RETURNING period_end`,
+				tenantID, subscriptionID, trialExtensionDays).Scan(&periodEnd); err != nil {
+				return err
+			}
 		}
 		cgst, sgst, igst := decimal.Zero, decimal.Zero, decimal.Zero
 		taxTotal := decimal.RequireFromString(taxAmount)
@@ -286,6 +368,38 @@ func (a *API) activateSubscriptionCheckout(ctx context.Context, tenantID, checko
 			if _, err := tx.Exec(ctx, `
 				UPDATE plan_coupons SET redeemed_count = redeemed_count + 1, updated_at = now()
 				WHERE id = $1`, *couponID); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		amountDecimal := decimal.RequireFromString(amount)
+		if crmCouponID != nil {
+			var redemptionID string
+			err := tx.QueryRow(ctx, `
+				SELECT id::text FROM crm_coupon_redemptions
+				WHERE subscription_checkout_id=$1 AND coupon_id=$2
+				ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, checkoutID, *crmCouponID).Scan(&redemptionID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = tx.QueryRow(ctx, `
+					SELECT id::text FROM crm_coupon_redemptions
+					WHERE coupon_id=$1 AND tenant_id=$2 AND redemption_status='applied'
+					ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, *crmCouponID, tenantID).Scan(&redemptionID)
+			}
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if redemptionID != "" {
+				if err := a.markCRMCouponPaymentTx(ctx, tx, redemptionID, subscriptionID, checkoutID, amountDecimal, now); err != nil {
+					return err
+				}
+			}
+		}
+		couponCodeForAttribution := ""
+		if crmCouponCode != nil {
+			couponCodeForAttribution = *crmCouponCode
+		}
+		if crmCouponID == nil {
+			if err := a.recordAttributedTenantPaymentTx(ctx, tx, tenantID, subscriptionID, amountDecimal, couponCodeForAttribution, now); err != nil {
 				return err
 			}
 		}

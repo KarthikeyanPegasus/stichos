@@ -20,6 +20,10 @@ func crmReset(t *testing.T, env *testEnv) {
 	t.Helper()
 	_, err := env.pool.Exec(t.Context(), `
 		TRUNCATE TABLE
+			crm_webhook_receipts, crm_internal_notifications, crm_automation_log,
+			crm_campaign_conversions, crm_signup_attributions, crm_attribution_tokens,
+			crm_email_clicks, crm_email_tracking_links, crm_email_events,
+			crm_coupon_redemptions, crm_coupon_assignments, crm_coupons, crm_coupon_campaigns,
 			crm_campaign_recipients, crm_campaigns, crm_email_logs, crm_unsubscribes,
 			crm_suppressions, crm_reminder_deliveries, crm_conversions, crm_offers,
 			crm_meetings, crm_follow_up_tasks, crm_lead_feature_requests, crm_feature_requests,
@@ -41,12 +45,26 @@ func crmReset(t *testing.T, env *testEnv) {
 			WHEN 'requested_demo' THEN 10
 			WHEN 'defined_budget' THEN 8
 			WHEN 'requested_commercial_offer' THEN 7
+			WHEN 'engagement_email_delivered' THEN 5
+			WHEN 'engagement_email_opened' THEN 3
+			WHEN 'engagement_pricing_clicked' THEN 20
+			WHEN 'engagement_demo_clicked' THEN 20
+			WHEN 'engagement_signup_visited' THEN 12
+			WHEN 'engagement_trial_started' THEN 20
+			WHEN 'engagement_coupon_redeemed' THEN 25
+			WHEN 'engagement_payment_completed' THEN 40
 			ELSE weight END;
 		UPDATE crm_settings SET value='20'::jsonb WHERE key='quiet_hours_start';
 		UPDATE crm_settings SET value='8'::jsonb WHERE key='quiet_hours_end';
 		UPDATE crm_settings SET value='200'::jsonb WHERE key='daily_send_limit';
 		UPDATE crm_settings SET value='24'::jsonb WHERE key='reminder_hours_before';
 		UPDATE crm_settings SET value='"Asia/Kolkata"'::jsonb WHERE key='timezone';
+		UPDATE crm_settings SET value='"last_touch"'::jsonb WHERE key='attribution_model';
+		UPDATE crm_settings SET value='30'::jsonb WHERE key='attribution_window_days';
+		UPDATE crm_settings SET value='"record_unattributed"'::jsonb WHERE key='signup_unmatched_action';
+		UPDATE crm_settings SET value='180'::jsonb WHERE key='tracking_link_ttl_days';
+		UPDATE crm_settings SET value='true'::jsonb WHERE key='open_tracking_enabled';
+		UPDATE crm_settings SET value='{"no_engagement_followup_enabled":true,"no_engagement_followup_days":3,"pricing_click_creates_task":true,"demo_click_notifies_rep":true,"signup_stops_emails":true,"coupon_redeemed_stops_promo":true,"payment_converts_lead":true}'::jsonb WHERE key='automation_rules';
 		DELETE FROM crm_pipeline_stages WHERE code NOT IN
 			('new','research_pending','contact_identified','first_email_sent','follow_up_pending','contacted',
 			 'meeting_scheduled','demo_completed','trial_offered','negotiation','converted','not_interested',

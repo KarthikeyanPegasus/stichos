@@ -255,7 +255,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
-  register: (input: { email: string; password: string; display_name: string; business_name: string; referral_code?: string }) =>
+  register: (input: { email: string; password: string; display_name: string; business_name: string; referral_code?: string; attribution_token?: string; coupon_code?: string }) =>
     request<AuthResponse>("/api/v1/auth/register", { method: "POST", body: JSON.stringify(input) }),
   logout: () => request<void>("/api/v1/auth/logout", { method: "POST" }),
 
@@ -3420,12 +3420,35 @@ export const crmApi = {
     params.delete("format");
     return downloadFile(`/api/v1/platform/crm/reports/export?format=${format}${query ? "&" + params.toString() : ""}`, `sewio-crm-leads.${format}`);
   },
+
+  // Kit 2: engagement tracking, coupons, attribution, analytics
+  couponCampaigns: () => listRequest<CRMRecord>("/api/v1/platform/crm/coupon-campaigns"),
+  couponCampaign: (id: string) => request<CRMRecord>(`/api/v1/platform/crm/coupon-campaigns/${id}`),
+  createCouponCampaign: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/platform/crm/coupon-campaigns", { method: "POST", body: JSON.stringify(input) }),
+  updateCouponCampaign: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/coupon-campaigns/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  generateCoupons: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/coupon-campaigns/${id}/generate`, { method: "POST", body: JSON.stringify(input) }),
+  coupons: (query = "") => listRequest<CRMRecord>(`/api/v1/platform/crm/coupons?${query}`),
+  updateCoupon: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/coupons/${id}`, { method: "PATCH", body: JSON.stringify(input) }),
+  couponRedemptions: (query = "") => listRequest<CRMRecord>(`/api/v1/platform/crm/coupon-redemptions?${query}`),
+  validatePublicCoupon: (input: CRMRecord) =>
+    request<CRMRecord>("/api/v1/public/crm/coupons/validate", { method: "POST", body: JSON.stringify(input) }),
+  attributions: (query = "") => listRequest<CRMRecord>(`/api/v1/platform/crm/attributions?${query}`),
+  reconcileAttribution: (id: string, input: CRMRecord) =>
+    request<CRMRecord>(`/api/v1/platform/crm/attributions/${id}/reconcile`, { method: "POST", body: JSON.stringify(input) }),
+  campaignAnalytics: (query = "") => request<CRMRecord>(`/api/v1/platform/crm/analytics/campaigns?${query}`),
+  engagementWeights: () => listRequest<CRMRecord>("/api/v1/platform/crm/engagement-weights"),
+  updateEngagementWeights: (weights: CRMRecord[]) =>
+    request<CRMRecord[]>("/api/v1/platform/crm/engagement-weights", { method: "PUT", body: JSON.stringify({ weights }) }),
+  crmNotifications: () => listRequest<CRMRecord>("/api/v1/platform/crm/notifications"),
 };
 
 export async function crmLeadImportUpload(file: File) {
   return crmApi.uploadImport(file);
 }
-
 export type NotificationAdminRecord = Record<string, any>;
 
 export const notificationManagementApi = {

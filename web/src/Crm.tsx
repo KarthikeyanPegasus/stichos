@@ -10,7 +10,7 @@ type NotifyProps = { notify: Notify };
 
 type CrmSection =
   | "overview" | "leads" | "companies" | "followups" | "campaigns"
-  | "tasks" | "offers" | "features" | "reports" | "settings";
+  | "coupons" | "tasks" | "offers" | "features" | "reports" | "settings";
 
 const NAV: { key: CrmSection; label: string }[] = [
   { key: "overview", label: "Overview" },
@@ -18,6 +18,7 @@ const NAV: { key: CrmSection; label: string }[] = [
   { key: "companies", label: "Companies" },
   { key: "followups", label: "Follow-ups" },
   { key: "campaigns", label: "Email Campaigns" },
+  { key: "coupons", label: "Coupons & Promotions" },
   { key: "tasks", label: "Tasks & Reminders" },
   { key: "offers", label: "Offers & Pricing" },
   { key: "features", label: "Feature Requests" },
@@ -100,6 +101,7 @@ export function Crm() {
       {section === "companies" && <CompaniesSection notify={notify} />}
       {section === "followups" && <FollowupsSection notify={notify} />}
       {section === "campaigns" && <CampaignsSection notify={notify} />}
+      {section === "coupons" && <CouponsSection notify={notify} />}
       {section === "tasks" && <TasksSection notify={notify} />}
       {section === "offers" && <OffersSection notify={notify} />}
       {section === "features" && <FeaturesSection notify={notify} />}
@@ -458,7 +460,10 @@ function LeadsSection({ notify }: NotifyProps) {
                 <td>{String(lead.contact_name ?? "—")}<div className="muted small">{String(lead.email ?? lead.phone ?? "")}</div></td>
                 <td>{[lead.city, lead.state].filter(Boolean).join(", ") || "—"}</td>
                 <td><span className={`badge ${tone(String(lead.status_code))}`}>{String(lead.status_name ?? lead.status_code)}</span></td>
-                <td><span className={`badge ${lead.score_source === "manual" ? "badge-warning" : "badge-info"}`}>{scoreLabel(lead)}</span></td>
+                <td>
+                  <span className={`badge ${lead.score_source === "manual" ? "badge-warning" : "badge-info"}`}>Fit {scoreLabel(lead)}</span>
+                  <div style={{ marginTop: "0.2rem" }}><span className="badge badge-neutral">Engagement {String(lead.engagement_score ?? 0)}</span></div>
+                </td>
                 <td>{humanize(String(lead.priority))}</td>
                 <td>{String(lead.assigned_to_name ?? "Unassigned")}</td>
                 <td>{lead.next_follow_up_at ? dt(String(lead.next_follow_up_at)) : "—"}</td>
@@ -770,7 +775,8 @@ function LeadDetail({ leadID, config, options, notify, onBack }: {
             <p className="muted">{String(lead.lead_number)} · {String(lead.contact_name ?? "No contact")} · {String(lead.email ?? lead.phone ?? "No contact details")}</p>
             <div className="crm-actions" style={{ marginTop: "0.4rem" }}>
               <span className={`badge ${tone(String(lead.status_code))}`}>{String(lead.status_name ?? lead.status_code)}</span>
-              <span className={`badge ${lead.score_source === "manual" ? "badge-warning" : "badge-info"}`}>Score {scoreLabel(lead)}</span>
+              <span className={`badge ${lead.score_source === "manual" ? "badge-warning" : "badge-info"}`}>Fit score {scoreLabel(lead)}</span>
+              <span className="badge badge-neutral">Engagement score {String(lead.engagement_score ?? 0)}</span>
               <span className="badge badge-neutral">{humanize(String(lead.priority))}</span>
               {lead.email_opt_out && <span className="badge badge-danger">Opted out</span>}
               {lead.email_bounced && <span className="badge badge-danger">Bounced</span>}
@@ -814,7 +820,8 @@ function LeadDetail({ leadID, config, options, notify, onBack }: {
                   <div><dt>Business category</dt><dd>{String(lead.business_category ?? "—")}</dd></div>
                   <div><dt>Company size / employees</dt><dd>{String(lead.company_size ?? "—")} / {lead.employee_count == null ? "—" : String(lead.employee_count)}</dd></div>
                   <div><dt>Source</dt><dd>{String(lead.source ?? "—")} {lead.source_url ? <a href={String(lead.source_url)} target="_blank" rel="noreferrer">source URL</a> : null}</dd></div>
-                  <div><dt>Original / current score</dt><dd>{lead.original_lead_score == null ? "—" : String(lead.original_lead_score)} / {String(lead.current_lead_score)} ({String(lead.score_source)})</dd></div>
+                  <div><dt>Original / fit score</dt><dd>{lead.original_lead_score == null ? "—" : String(lead.original_lead_score)} / {String(lead.current_lead_score)} ({String(lead.score_source)})</dd></div>
+                  <div><dt>Engagement score</dt><dd>{String(lead.engagement_score ?? 0)} / 100 (tracked actions; separate from company fit)</dd></div>
                   <div><dt>Assigned rep</dt><dd>{String(lead.assigned_to_name ?? "Unassigned")}</dd></div>
                   <div><dt>Created</dt><dd>{dt(String(lead.created_at))}</dd></div>
                   <div><dt>Last contacted</dt><dd>{dt(lead.last_contacted_at ? String(lead.last_contacted_at) : null)}</dd></div>
@@ -972,6 +979,59 @@ function LeadDetail({ leadID, config, options, notify, onBack }: {
             </section>
           </div>
         </>
+      )}
+
+      {tab === "overview" && (
+        <div className="two-col">
+          <section className="card">
+            <div className="card-head"><div><h4>Signup attribution</h4><p className="muted">Opaque click tokens and email matching; first-touch, last-touch and attributed campaign.</p></div></div>
+            <div className="table-wrap"><table>
+              <thead><tr><th>Registered email</th><th>Status</th><th>Method</th><th>Source</th><th>Attributed campaign</th><th>Coupon</th><th>Signed up</th></tr></thead>
+              <tbody>{((lead.attributions as CRMRecord[] | undefined) ?? []).map((a) => (
+                <tr key={String(a.id)}>
+                  <td>{String(a.registered_email)}</td>
+                  <td><span className={`badge ${tone(String(a.status))}`}>{humanize(String(a.status))}</span></td>
+                  <td>{humanize(String(a.match_method))}</td><td>{humanize(String(a.registration_source))}</td>
+                  <td>{String(a.attributed_campaign_name ?? "—")}</td><td>{String(a.coupon_code ?? "—")}</td>
+                  <td>{dt(String(a.signup_at))}</td>
+                </tr>
+              ))}
+              {((lead.attributions as CRMRecord[] | undefined) ?? []).length === 0 && <tr><td colSpan={7} className="muted">No signup attribution recorded for this lead yet.</td></tr>}
+              </tbody>
+            </table></div>
+          </section>
+          <section className="card">
+            <div className="card-head"><div><h4>Coupons &amp; redemptions</h4></div></div>
+            <div className="table-wrap"><table>
+              <thead><tr><th>Coupon</th><th>Campaign</th><th>Status</th><th>Emailed</th><th>Clicked</th><th>Redeemed</th></tr></thead>
+              <tbody>{((lead.coupon_assignments as CRMRecord[] | undefined) ?? []).map((a) => (
+                <tr key={String(a.id)}>
+                  <td><code>{String(a.code)}</code></td><td>{String(a.coupon_campaign_name)}</td>
+                  <td><span className={`badge ${tone(String(a.status))}`}>{humanize(String(a.status))}</span></td>
+                  <td>{dt(a.emailed_at ? String(a.emailed_at) : null)}</td>
+                  <td>{dt(a.clicked_at ? String(a.clicked_at) : null)}</td>
+                  <td>{dt(a.redeemed_at ? String(a.redeemed_at) : null)}</td>
+                </tr>
+              ))}
+              {((lead.coupon_assignments as CRMRecord[] | undefined) ?? []).length === 0 && <tr><td colSpan={6} className="muted">No coupons assigned.</td></tr>}
+              </tbody>
+            </table></div>
+            <div className="table-wrap" style={{ marginTop: "0.8rem" }}><table>
+              <thead><tr><th>Redemption</th><th>Plan</th><th className="num">Original</th><th className="num">Discount</th><th className="num">Final</th><th>Payment</th><th>Status</th></tr></thead>
+              <tbody>{((lead.coupon_redemptions as CRMRecord[] | undefined) ?? []).map((r) => (
+                <tr key={String(r.id)}>
+                  <td><code>{String(r.coupon_code)}</code><div className="muted small">{String(r.coupon_campaign_name)}</div></td>
+                  <td>{String(r.plan_code ?? "—")}</td><td className="num">{formatMoney(r.original_price)}</td>
+                  <td className="num">{formatMoney(r.discount_applied)}</td><td className="num">{formatMoney(r.final_price)}</td>
+                  <td><span className={`badge ${r.payment_status === "paid" ? "badge-success" : "badge-warning"}`}>{humanize(String(r.payment_status))}</span></td>
+                  <td>{humanize(String(r.redemption_status))}</td>
+                </tr>
+              ))}
+              {((lead.coupon_redemptions as CRMRecord[] | undefined) ?? []).length === 0 && <tr><td colSpan={7} className="muted">No coupon redemptions.</td></tr>}
+              </tbody>
+            </table></div>
+          </section>
+        </div>
       )}
 
       {tab === "timeline" && (
@@ -1491,9 +1551,10 @@ function TasksSection({ notify }: NotifyProps) {
 // ---------------------------------------------------------------------------
 
 function CampaignsSection({ notify }: NotifyProps) {
-  const [tab, setTab] = useState<"campaigns" | "templates" | "logs" | "suppressions">("campaigns");
+  const [tab, setTab] = useState<"campaigns" | "templates" | "logs" | "suppressions" | "analytics">("campaigns");
   const [campaigns, setCampaigns] = useState<CRMRecord[]>([]);
   const [campaign, setCampaign] = useState<CRMRecord | null>(null);
+  const [couponCampaigns, setCouponCampaigns] = useState<CRMRecord[]>([]);
   const [templates, setTemplates] = useState<CRMRecord[]>([]);
   const [logs, setLogs] = useState<CRMRecord[]>([]);
   const [suppressions, setSuppressions] = useState<CRMRecord>({ suppressions: [], unsubscribes: [] });
@@ -1501,22 +1562,28 @@ function CampaignsSection({ notify }: NotifyProps) {
   const [settings, setSettings] = useState<CRMRecord>({});
   const [selectedLeads, setSelectedLeads] = useState<Set<string>>(new Set());
   const [leadSearch, setLeadSearch] = useState("");
-  const [campaignForm, setCampaignForm] = useState({ name: "", description: "", timezone: "Asia/Kolkata", daily_limit: "200", quiet_hours_start: "20", quiet_hours_end: "8", steps: "" });
+  const [campaignForm, setCampaignForm] = useState({
+    name: "", description: "", timezone: "Asia/Kolkata", daily_limit: "200",
+    quiet_hours_start: "20", quiet_hours_end: "8", steps: "",
+    coupon_campaign_id: "", open_tracking_enabled: true, click_tracking_enabled: true,
+  });
   const [templateForm, setTemplateForm] = useState({ id: "", key: "", name: "", category: "general", subject: "", body: "", active: true });
   const [preview, setPreview] = useState<CRMRecord | null>(null);
   const [previewLead, setPreviewLead] = useState("");
+  const [previewCouponCampaign, setPreviewCouponCampaign] = useState("");
   const [testTo, setTestTo] = useState("");
   const [suppressForm, setSuppressForm] = useState({ email: "", reason: "manual", notes: "" });
 
   async function loadAll() {
     notify.setError(null);
     try {
-      const [cfg, c, t, l, s, leadRes] = await Promise.all([
+      const [cfg, c, t, l, s, leadRes, couponRes] = await Promise.all([
         crmApi.settings(), crmApi.campaigns(), crmApi.emailTemplates(), crmApi.emailLogs("limit=200"),
-        crmApi.suppressions(), crmApi.leads("limit=200"),
+        crmApi.suppressions(), crmApi.leads("limit=200"), crmApi.couponCampaigns(),
       ]);
       setSettings((cfg.data.settings as CRMRecord) ?? {});
       setCampaigns(c.data); setTemplates(t.data); setLogs(l.data); setSuppressions(s.data); setLeads(leadRes.data);
+      setCouponCampaigns(couponRes.data);
       setCampaignForm((current) => current.steps ? current : { ...current, steps: JSON.stringify((cfg.data.settings as CRMRecord)?.default_sequence ?? [], null, 2) });
     } catch (err) { notify.setError(errText(err, "Could not load email campaigns.")); }
   }
@@ -1548,6 +1615,9 @@ function CampaignsSection({ notify }: NotifyProps) {
         daily_limit: Number(campaignForm.daily_limit), quiet_hours_start: Number(campaignForm.quiet_hours_start),
         quiet_hours_end: Number(campaignForm.quiet_hours_end), steps,
         lead_ids: Array.from(selectedLeads),
+        coupon_campaign_id: campaignForm.coupon_campaign_id || undefined,
+        open_tracking_enabled: campaignForm.open_tracking_enabled,
+        click_tracking_enabled: campaignForm.click_tracking_enabled,
       });
       notify.setNotice("Campaign saved as draft. Review audience, template and schedule, then explicitly activate it.");
       setCampaign(res.data); setSelectedLeads(new Set()); setCampaignForm({ ...campaignForm, name: "", description: "" });
@@ -1581,7 +1651,9 @@ function CampaignsSection({ notify }: NotifyProps) {
     if (!templateForm.id) return;
     notify.setError(null);
     try {
-      setPreview((await crmApi.previewEmailTemplate(templateForm.id, { lead_id: previewLead })).data);
+      setPreview((await crmApi.previewEmailTemplate(templateForm.id, {
+        lead_id: previewLead, coupon_campaign_id: previewCouponCampaign || undefined,
+      })).data);
     } catch (err) { notify.setError(errText(err, "Could not preview template.")); }
   }
 
@@ -1589,7 +1661,9 @@ function CampaignsSection({ notify }: NotifyProps) {
     if (!templateForm.id) return;
     notify.setError(null); notify.setNotice(null);
     try {
-      await crmApi.testEmailTemplate(templateForm.id, { to: testTo, lead_id: previewLead });
+      await crmApi.testEmailTemplate(templateForm.id, {
+        to: testTo, lead_id: previewLead, coupon_campaign_id: previewCouponCampaign || undefined,
+      });
       notify.setNotice("Test email sent.");
     } catch (err) { notify.setError(errText(err, "Could not send test email.")); }
   }
@@ -1616,8 +1690,11 @@ function CampaignsSection({ notify }: NotifyProps) {
         <div className="card-head">
           <div><h3>Email automation</h3><p className="muted">Templates, campaigns, delivery logs and suppression. Emails are delivered by background workers, never browser timers.</p></div>
           <div className="segmented">
-            {(["campaigns", "templates", "logs", "suppressions"] as const).map((key) => (
-              <button key={key} className={tab === key ? "active" : ""} onClick={() => { setTab(key); void loadAll(); if (key === "campaigns") void crmApi.campaigns().then((r) => setCampaigns(r.data)).catch(() => undefined); }}>{humanize(key)}</button>
+            {(["campaigns", "templates", "logs", "suppressions", "analytics"] as const).map((key) => (
+              <button key={key} className={tab === key ? "active" : ""} onClick={() => {
+                setTab(key); void loadAll();
+                if (key === "campaigns") void crmApi.campaigns().then((r) => setCampaigns(r.data)).catch(() => undefined);
+              }}>{key === "analytics" ? "Analytics" : humanize(key)}</button>
             ))}
           </div>
         </div>
@@ -1634,6 +1711,16 @@ function CampaignsSection({ notify }: NotifyProps) {
               <label>Daily send limit<input type="number" min={1} value={campaignForm.daily_limit} onChange={(e) => setCampaignForm({ ...campaignForm, daily_limit: e.target.value })} /></label>
               <label>Quiet hours start (hour)<input type="number" min={0} max={23} value={campaignForm.quiet_hours_start} onChange={(e) => setCampaignForm({ ...campaignForm, quiet_hours_start: e.target.value })} /></label>
               <label>Quiet hours end (hour)<input type="number" min={0} max={23} value={campaignForm.quiet_hours_end} onChange={(e) => setCampaignForm({ ...campaignForm, quiet_hours_end: e.target.value })} /></label>
+              <label>Linked coupon campaign (optional)
+                <select value={campaignForm.coupon_campaign_id} onChange={(e) => setCampaignForm({ ...campaignForm, coupon_campaign_id: e.target.value })}>
+                  <option value="">No coupon</option>
+                  {couponCampaigns.map((cc) => <option key={String(cc.id)} value={String(cc.id)}>{String(cc.name)} ({humanize(String(cc.mode))}, {humanize(String(cc.discount_type))})</option>)}
+                </select>
+              </label>
+              <div className="crm-actions">
+                <label className="inline-check"><input type="checkbox" checked={campaignForm.open_tracking_enabled} onChange={(e) => setCampaignForm({ ...campaignForm, open_tracking_enabled: e.target.checked })} /> Open tracking pixel</label>
+                <label className="inline-check"><input type="checkbox" checked={campaignForm.click_tracking_enabled} onChange={(e) => setCampaignForm({ ...campaignForm, click_tracking_enabled: e.target.checked })} /> Click tracking redirects</label>
+              </div>
               <label style={{ gridColumn: "1 / -1" }}>Sequence steps (JSON: step_no, day_offset, template_key)
                 <textarea rows={7} value={campaignForm.steps} onChange={(e) => setCampaignForm({ ...campaignForm, steps: e.target.value })} /></label>
               <div style={{ gridColumn: "1 / -1" }}>
@@ -1766,6 +1853,12 @@ function CampaignsSection({ notify }: NotifyProps) {
                     <option value="">Sample data</option>
                     {leads.map((l) => <option key={String(l.id)} value={String(l.id)}>{String(l.company_name)}</option>)}
                   </select></label>
+                  <label>Coupon campaign (for {"{{coupon_code}}"} variables)
+                    <select value={previewCouponCampaign} onChange={(e) => setPreviewCouponCampaign(e.target.value)}>
+                      <option value="">None / sample</option>
+                      {couponCampaigns.map((cc) => <option key={String(cc.id)} value={String(cc.id)}>{String(cc.name)}</option>)}
+                    </select>
+                  </label>
                   <label>Test recipient email<input type="email" value={testTo} onChange={(e) => setTestTo(e.target.value)} placeholder="you@company.com" /></label>
                 </div>
                 <div className="crm-actions" style={{ marginTop: "0.5rem" }}>
@@ -1807,6 +1900,8 @@ function CampaignsSection({ notify }: NotifyProps) {
           </table></div>
         </section>
       )}
+
+      {tab === "analytics" && <CampaignAnalyticsPanel />}
 
       {tab === "suppressions" && (
         <>
@@ -1851,6 +1946,509 @@ function CampaignsSection({ notify }: NotifyProps) {
 // ---------------------------------------------------------------------------
 // Offers
 // ---------------------------------------------------------------------------
+
+function CampaignAnalyticsPanel() {
+  const [data, setData] = useState<CRMRecord | null>(null);
+  const [options, setOptions] = useState<CRMRecord | null>(null);
+  const [campaigns, setCampaigns] = useState<CRMRecord[]>([]);
+  const [couponCampaigns, setCouponCampaigns] = useState<CRMRecord[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [filters, setFilters] = useState({
+    campaign_id: "", from: "", to: "", city: "", state: "", business_category: "",
+    lead_status: "", coupon_campaign_id: "", plan_code: "", assigned_to: "",
+  });
+
+  async function load() {
+    setError(null);
+    try {
+      const [analytics, opts, campRes, couponRes] = await Promise.all([
+        crmApi.campaignAnalytics(buildQuery(filters)), crmApi.filterOptions(),
+        crmApi.campaigns(), crmApi.couponCampaigns(),
+      ]);
+      setData(analytics.data); setOptions(opts.data);
+      setCampaigns(campRes.data); setCouponCampaigns(couponRes.data);
+    } catch (err) { setError(errText(err, "Could not load campaign analytics.")); }
+  }
+  useEffect(() => { void load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const summary = (data?.summary as CRMRecord | undefined) ?? {};
+  const rows = (data?.campaigns as CRMRecord[] | undefined) ?? [];
+  const plans = (options?.plans as CRMRecord[] | undefined) ?? [];
+  const reps = (options?.representatives as CRMRecord[] | undefined) ?? [];
+
+  return (
+    <>
+      <section className="card">
+        <div className="card-head"><div><h3>Campaign analytics</h3><p className="muted">Email performance, engagement (opens are estimated), coupon distribution and conversion/revenue attribution.</p></div></div>
+        {error && <div className="alert alert-error">{error}</div>}
+        <div className="crm-filter-grid">
+          <label>Campaign<select value={filters.campaign_id} onChange={(e) => setFilters({ ...filters, campaign_id: e.target.value })}>
+            <option value="">All campaigns</option>
+            {campaigns.map((c) => <option key={String(c.id)} value={String(c.id)}>{String(c.name)}</option>)}
+          </select></label>
+          <label>From date<input type="date" value={filters.from} onChange={(e) => setFilters({ ...filters, from: e.target.value })} /></label>
+          <label>To date<input type="date" value={filters.to} onChange={(e) => setFilters({ ...filters, to: e.target.value })} /></label>
+          <label>City<select value={filters.city} onChange={(e) => setFilters({ ...filters, city: e.target.value })}>
+            <option value="">All cities</option>{((options?.cities as CRMRecord[] | undefined) ?? []).map((c) => <option key={String(c.city)} value={String(c.city)}>{String(c.city)}</option>)}
+          </select></label>
+          <label>State<select value={filters.state} onChange={(e) => setFilters({ ...filters, state: e.target.value })}>
+            <option value="">All states</option>{((options?.states as CRMRecord[] | undefined) ?? []).map((c) => <option key={String(c.state)} value={String(c.state)}>{String(c.state)}</option>)}
+          </select></label>
+          <label>Industry<select value={filters.business_category} onChange={(e) => setFilters({ ...filters, business_category: e.target.value })}>
+            <option value="">All industries</option>{((options?.business_categories as CRMRecord[] | undefined) ?? []).map((c) => <option key={String(c.business_category)} value={String(c.business_category)}>{String(c.business_category)}</option>)}
+          </select></label>
+          <label>Lead status<select value={filters.lead_status} onChange={(e) => setFilters({ ...filters, lead_status: e.target.value })}>
+            <option value="">All stages</option>{((options?.stages as CRMRecord[] | undefined) ?? []).map((s) => <option key={String(s.code)} value={String(s.code)}>{String(s.name)}</option>)}
+          </select></label>
+          <label>Coupon campaign<select value={filters.coupon_campaign_id} onChange={(e) => setFilters({ ...filters, coupon_campaign_id: e.target.value })}>
+            <option value="">All coupon campaigns</option>{couponCampaigns.map((c) => <option key={String(c.id)} value={String(c.id)}>{String(c.name)}</option>)}
+          </select></label>
+          <label>Subscription plan<select value={filters.plan_code} onChange={(e) => setFilters({ ...filters, plan_code: e.target.value })}>
+            <option value="">All plans</option>{plans.map((p) => <option key={String(p.code)} value={String(p.code)}>{String(p.name)}</option>)}
+          </select></label>
+          <label>Sales rep<select value={filters.assigned_to} onChange={(e) => setFilters({ ...filters, assigned_to: e.target.value })}>
+            <option value="">Anyone</option><option value="unassigned">Unassigned</option>
+            {reps.map((r) => <option key={String(r.id)} value={String(r.id)}>{String(r.display_name)}</option>)}
+          </select></label>
+          <div className="crm-filter-actions">
+            <button className="btn btn-primary btn-sm" onClick={() => void load()}>Apply filters</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => {
+              const empty = { campaign_id: "", from: "", to: "", city: "", state: "", business_category: "", lead_status: "", coupon_campaign_id: "", plan_code: "", assigned_to: "" };
+              setFilters(empty);
+              void crmApi.campaignAnalytics("").then((res) => setData(res.data)).catch((err) => setError(errText(err, "Could not load analytics.")));
+            }}>Reset</button>
+          </div>
+        </div>
+        <p className="alert alert-info small" style={{ marginTop: "0.7rem" }}>
+          {String(data?.open_metric_note ?? "Open metrics are estimated and are not definitive proof that an email was read.")}
+        </p>
+      </section>
+
+      <section className="kpi-grid">
+        <Kpi label="Emails attempted" value={String(summary.attempted ?? 0)} hint={`${summary.delivered ?? 0} delivered · ${summary.delivery_rate ?? 0}% delivery rate`} />
+        <Kpi label="Bounced / failed" value={`${summary.bounced ?? 0} / ${summary.failed ?? 0}`} hint={`${summary.delivery_failure_rate ?? 0}% failure rate · ${summary.deferred ?? 0} deferred`} />
+        <Kpi label="Unique opens (estimated)" value={String(summary.unique_opens ?? 0)} hint={`${summary.total_opens ?? 0} total opens · ${summary.unique_open_rate ?? 0}% of delivered`} />
+        <Kpi label="Suspected automated opens" value={String(summary.suspected_automated_opens ?? 0)} hint="Privacy proxies / scanners; attribution uncertain" />
+        <Kpi label="Unique clicks" value={String(summary.unique_clicks ?? 0)} hint={`${summary.total_clicks ?? 0} total clicks · ${summary.click_through_rate ?? 0}% CTR (delivered)`} />
+        <Kpi label="Unsubscribed" value={String(summary.unsubscribed ?? 0)} hint={`${summary.unsubscribe_rate ?? 0}% of delivered`} />
+        <Kpi label="Signup conversions" value={String(summary.signup_conversions ?? 0)} hint={`${summary.trial_registrations ?? 0} trials · ${summary.campaign_conversion_rate ?? 0}% of delivered`} />
+        <Kpi label="Paying customers" value={String(summary.paying_customers ?? 0)} hint={`${summary.paying_conversion_rate ?? 0}% of signups`} />
+        <Kpi label="Coupon performance" value={`${summary.coupon_assignments ?? 0} assigned`} hint={`${summary.coupon_redemptions ?? 0} redeemed · ${summary.successful_coupon_payments ?? 0} paid`} />
+        <Kpi label="Revenue attributed" value={formatMoney(summary.revenue_attributed)} hint={`Avg ${formatMoney(summary.average_revenue_per_converted_lead)} per paying customer`} />
+      </section>
+
+      <section className="card">
+        <div className="card-head"><div><h4>Per-campaign performance</h4><p className="muted">Rates use delivered emails as the engagement/conversion denominator (bounced and undeliverable excluded).</p></div></div>
+        <div className="table-wrap"><table>
+          <thead><tr>
+            <th>Campaign</th><th className="num">Attempted</th><th className="num">Delivered</th><th className="num">Bounced</th>
+            <th className="num">Unique opens*</th><th className="num">Total opens*</th><th className="num">Unique clicks</th>
+            <th className="num">CTR %</th><th className="num">Unsubs</th><th className="num">Signups</th>
+            <th className="num">Trials</th><th className="num">Paying</th><th className="num">Coupons applied</th>
+            <th className="num">Coupon payments</th><th className="num">Revenue</th><th className="num">Conversion %</th>
+          </tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={String(r.campaign_id)}>
+                <td>{String(r.campaign_name || r.campaign_id)}</td>
+                <td className="num">{String(r.attempted ?? 0)}</td><td className="num">{String(r.delivered ?? 0)}</td>
+                <td className="num">{String(r.bounced ?? 0)}</td>
+                <td className="num">{String(r.unique_opens ?? 0)}<div className="muted small">{String(r.suspected_automated_opens ?? 0)} auto</div></td>
+                <td className="num">{String(r.total_opens ?? 0)}</td><td className="num">{String(r.unique_clicks ?? 0)}</td>
+                <td className="num">{String(r.click_through_rate ?? 0)}</td><td className="num">{String(r.unsubscribed ?? 0)}</td>
+                <td className="num">{String(r.signup_conversions ?? 0)}</td><td className="num">{String(r.trial_registrations ?? 0)}</td>
+                <td className="num">{String(r.paying_customers ?? 0)}</td><td className="num">{String(r.coupons_applied ?? 0)}</td>
+                <td className="num">{String(r.successful_coupon_payments ?? 0)}</td>
+                <td className="num">{formatMoney(r.revenue_attributed)}</td>
+                <td className="num">{String(r.campaign_conversion_rate ?? 0)}</td>
+              </tr>
+            ))}
+            {rows.length === 0 && <tr><td colSpan={16} className="muted">No campaign data for the selected filters.</td></tr>}
+          </tbody>
+        </table></div>
+        <p className="muted small" style={{ marginTop: "0.5rem" }}>* Open metrics are estimated from tracking pixels/provider events; repeated opens may be counted as total opens while unique opens count an email once.</p>
+      </section>
+    </>
+  );
+}
+
+function CouponsSection({ notify }: NotifyProps) {
+  const [campaigns, setCampaigns] = useState<CRMRecord[]>([]);
+  const [coupons, setCoupons] = useState<CRMRecord[]>([]);
+  const [redemptions, setRedemptions] = useState<CRMRecord[]>([]);
+  const [attributions, setAttributions] = useState<CRMRecord[]>([]);
+  const [leads, setLeads] = useState<CRMRecord[]>([]);
+  const [options, setOptions] = useState<CRMRecord | null>(null);
+  const [detail, setDetail] = useState<CRMRecord | null>(null);
+  const [selectedLeads, setSelectedLeads] = useState<Set<string>>(new Set());
+  const [leadSearch, setLeadSearch] = useState("");
+  const [generated, setGenerated] = useState<CRMRecord[]>([]);
+  const [reconcileLeads, setReconcileLeads] = useState<Record<string, string>>({});
+  const [validateForm, setValidateForm] = useState({ code: "", plan_code: "starter", email: "" });
+  const [validateResult, setValidateResult] = useState<CRMRecord | null>(null);
+  const [form, setForm] = useState({
+    name: "", description: "", mode: "shared", code_prefix: "", shared_code: "",
+    discount_type: "percentage", discount_value: "20", min_purchase_amount: "", max_discount_amount: "",
+    applicable_plans: "", applicable_billing_frequencies: "monthly",
+    starts_at: "", expires_at: "", max_redemptions: "", max_redemptions_per_customer: "1",
+    business_categories: "", cities: "", states: "",
+    new_customers_eligible: true, existing_customers_eligible: true,
+    discount_duration: "one_time", status: "draft",
+  });
+
+  const splitList = (value: string) => value.split(",").map((v) => v.trim()).filter(Boolean);
+
+  async function load() {
+    notify.setError(null);
+    try {
+      const [campRes, couponRes, redemptionRes, attrRes, leadRes, opts] = await Promise.all([
+        crmApi.couponCampaigns(), crmApi.coupons(), crmApi.couponRedemptions(),
+        crmApi.attributions(), crmApi.leads("limit=200"), crmApi.filterOptions(),
+      ]);
+      setCampaigns(campRes.data); setCoupons(couponRes.data); setRedemptions(redemptionRes.data);
+      setAttributions(attrRes.data); setLeads(leadRes.data); setOptions(opts.data);
+      if (detail) {
+        const fresh = (await crmApi.couponCampaign(String(detail.id)).catch(() => null))?.data;
+        if (fresh) setDetail(fresh);
+      }
+    } catch (err) { notify.setError(errText(err, "Could not load coupons and promotions.")); }
+  }
+  useEffect(() => { void load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function createCampaign(event: FormEvent) {
+    event.preventDefault();
+    notify.setError(null); notify.setNotice(null);
+    const payload: CRMRecord = {
+      name: form.name, description: form.description, mode: form.mode, code_prefix: form.code_prefix,
+      shared_code: form.mode === "shared" ? form.shared_code : undefined,
+      discount_type: form.discount_type, discount_value: form.discount_value,
+      min_purchase_amount: form.min_purchase_amount || undefined, max_discount_amount: form.max_discount_amount || undefined,
+      applicable_plans: splitList(form.applicable_plans), applicable_billing_frequencies: splitList(form.applicable_billing_frequencies),
+      starts_at: form.starts_at || undefined, expires_at: form.expires_at || undefined,
+      max_redemptions: form.max_redemptions === "" ? undefined : Number(form.max_redemptions),
+      max_redemptions_per_customer: Number(form.max_redemptions_per_customer || "1"),
+      eligible_segments: {
+        business_categories: splitList(form.business_categories), cities: splitList(form.cities), states: splitList(form.states),
+      },
+      new_customers_eligible: form.new_customers_eligible, existing_customers_eligible: form.existing_customers_eligible,
+      discount_duration: form.discount_duration, status: form.status,
+    };
+    try {
+      const created = await crmApi.createCouponCampaign(payload);
+      notify.setNotice(`Coupon campaign "${created.data.name}" created${created.data.shared_coupon_code ? ` with shared code ${created.data.shared_coupon_code}` : ""}.`);
+      setForm({ ...form, name: "", description: "", shared_code: "" });
+      await load();
+    } catch (err) { notify.setError(errText(err, "Could not create coupon campaign.")); }
+  }
+
+  async function setStatus(campaign: CRMRecord, status: string) {
+    try {
+      await crmApi.updateCouponCampaign(String(campaign.id), { status });
+      notify.setNotice(`Coupon campaign marked ${status}.`);
+      await load();
+    } catch (err) { notify.setError(errText(err, "Could not update coupon campaign.")); }
+  }
+
+  async function openDetail(id: string) {
+    try {
+      setDetail((await crmApi.couponCampaign(id)).data);
+      setGenerated([]);
+      setSelectedLeads(new Set());
+    } catch (err) { notify.setError(errText(err, "Could not open coupon campaign.")); }
+  }
+
+  async function generateCoupons() {
+    if (!detail || selectedLeads.size === 0) return;
+    notify.setError(null); notify.setNotice(null);
+    try {
+      const res = await crmApi.generateCoupons(String(detail.id), { lead_ids: Array.from(selectedLeads) });
+      setGenerated((res.data.coupons as CRMRecord[]) ?? []);
+      notify.setNotice(`${selectedLeads.size} coupon(s) generated/assigned.`);
+      setSelectedLeads(new Set());
+      await load();
+    } catch (err) { notify.setError(errText(err, "Could not generate coupons.")); }
+  }
+
+  async function changeCouponStatus(id: string, status: string) {
+    try {
+      await crmApi.updateCoupon(id, { status });
+      notify.setNotice(`Coupon marked ${status}.`);
+      await load();
+    } catch (err) { notify.setError(errText(err, "Could not update coupon.")); }
+  }
+
+  async function validateCoupon(event: FormEvent) {
+    event.preventDefault();
+    setValidateResult(null);
+    try {
+      setValidateResult((await crmApi.validatePublicCoupon(validateForm)).data);
+    } catch (err) { notify.setError(errText(err, "Could not validate coupon.")); }
+  }
+
+  async function reconcile(attributionID: string) {
+    const leadID = reconcileLeads[attributionID];
+    if (!leadID) return;
+    try {
+      await crmApi.reconcileAttribution(attributionID, { lead_id: leadID, reason: "Manually reconciled in Super Admin" });
+      notify.setNotice("Attribution reconciled and lead linked.");
+      await load();
+    } catch (err) { notify.setError(errText(err, "Could not reconcile attribution.")); }
+  }
+
+  const filteredLeads = useMemo(() => {
+    const q = leadSearch.trim().toLowerCase();
+    if (!q) return leads;
+    return leads.filter((l) => `${l.company_name} ${l.email} ${l.city}`.toLowerCase().includes(q));
+  }, [leads, leadSearch]);
+  const plans = (options?.plans as CRMRecord[] | undefined) ?? [];
+
+  return (
+    <>
+      <section className="card">
+        <div className="card-head"><div><h3>Coupons &amp; promotions</h3><p className="muted">Create shared or recipient-specific coupon campaigns, distribute them through CRM emails and track assignment, view, application, redemption and payment separately.</p></div></div>
+        <form className="form-grid" onSubmit={createCampaign}>
+          <label>Campaign name *<input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+          <label>Status<select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+            {["draft", "active", "paused", "expired", "cancelled"].map((v) => <option key={v} value={v}>{humanize(v)}</option>)}
+          </select></label>
+          <label>Generation mode
+            <select value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value })}>
+              <option value="shared">Shared coupon (one code, limited redemptions)</option>
+              <option value="unique">Unique coupon per recipient</option>
+            </select>
+          </label>
+          <label>Coupon prefix<input value={form.code_prefix} onChange={(e) => setForm({ ...form, code_prefix: e.target.value })} placeholder="SEWIO" /></label>
+          {form.mode === "shared" && <label>Shared code (optional; random if blank)<input value={form.shared_code} onChange={(e) => setForm({ ...form, shared_code: e.target.value })} placeholder="SEWIO20" /></label>}
+          <label>Discount type
+            <select value={form.discount_type} onChange={(e) => setForm({ ...form, discount_type: e.target.value })}>
+              <option value="percentage">Percentage discount</option>
+              <option value="fixed">Fixed amount discount</option>
+              <option value="free_trial_extension">Free trial extension (days)</option>
+              <option value="fixed_intro_price">Fixed introductory subscription price</option>
+            </select>
+          </label>
+          <label>{form.discount_type === "free_trial_extension" ? "Trial extension days *" : form.discount_type === "percentage" ? "Discount % *" : "Discount / intro price (INR) *"}
+            <input required value={form.discount_value} onChange={(e) => setForm({ ...form, discount_value: e.target.value })} /></label>
+          <label>Minimum purchase amount<input value={form.min_purchase_amount} onChange={(e) => setForm({ ...form, min_purchase_amount: e.target.value })} /></label>
+          <label>Maximum discount amount<input value={form.max_discount_amount} onChange={(e) => setForm({ ...form, max_discount_amount: e.target.value })} /></label>
+          <label>Applicable plans (comma-separated codes)<input value={form.applicable_plans} onChange={(e) => setForm({ ...form, applicable_plans: e.target.value })} placeholder="starter,growth" /></label>
+          <label>Applicable billing frequencies<input value={form.applicable_billing_frequencies} onChange={(e) => setForm({ ...form, applicable_billing_frequencies: e.target.value })} placeholder="monthly,yearly" /></label>
+          <label>Start date<input type="date" value={form.starts_at} onChange={(e) => setForm({ ...form, starts_at: e.target.value })} /></label>
+          <label>Expiration date<input type="date" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} /></label>
+          <label>Maximum total redemptions<input type="number" min={0} value={form.max_redemptions} onChange={(e) => setForm({ ...form, max_redemptions: e.target.value })} /></label>
+          <label>Maximum redemptions per customer<input type="number" min={1} value={form.max_redemptions_per_customer} onChange={(e) => setForm({ ...form, max_redemptions_per_customer: e.target.value })} /></label>
+          <label>Eligible business categories (comma separated)<input value={form.business_categories} onChange={(e) => setForm({ ...form, business_categories: e.target.value })} placeholder="Garment Manufacturer,Exporter" /></label>
+          <label>Eligible cities (comma separated)<input value={form.cities} onChange={(e) => setForm({ ...form, cities: e.target.value })} placeholder="Tiruppur,Coimbatore" /></label>
+          <label>Eligible states (comma separated)<input value={form.states} onChange={(e) => setForm({ ...form, states: e.target.value })} /></label>
+          <label>Discount duration<select value={form.discount_duration} onChange={(e) => setForm({ ...form, discount_duration: e.target.value })}>
+            <option value="one_time">One-time</option>
+            <option value="recurring">Recurring (recorded only - renewal billing not applied)</option>
+          </select><small className="muted">Recurring duration is stored for reporting only. The current recurring billing engine does not re-apply coupon discounts on renewal invoices.</small></label>
+          <div className="crm-actions">
+            <label className="inline-check"><input type="checkbox" checked={form.new_customers_eligible} onChange={(e) => setForm({ ...form, new_customers_eligible: e.target.checked })} /> New customers eligible</label>
+            <label className="inline-check"><input type="checkbox" checked={form.existing_customers_eligible} onChange={(e) => setForm({ ...form, existing_customers_eligible: e.target.checked })} /> Existing customers eligible</label>
+          </div>
+          <label style={{ gridColumn: "1 / -1" }}>Description<textarea rows={2} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
+          <div className="crm-filter-actions"><button className="btn btn-primary" type="submit">Create coupon campaign</button></div>
+        </form>
+      </section>
+
+      <section className="card">
+        <div className="card-head"><div><h4>Validate coupon &amp; preview pricing</h4><p className="muted">Pricing and eligibility are always calculated server-side; frontend never supplies discount amounts.</p></div></div>
+        <form className="inline-form" onSubmit={validateCoupon}>
+          <label>Coupon code<input required value={validateForm.code} onChange={(e) => setValidateForm({ ...validateForm, code: e.target.value.toUpperCase() })} /></label>
+          <label>Plan<select value={validateForm.plan_code} onChange={(e) => setValidateForm({ ...validateForm, plan_code: e.target.value })}>
+            {plans.map((p) => <option key={String(p.code)} value={String(p.code)}>{String(p.name)} ({formatMoney(p.price)})</option>)}
+          </select></label>
+          <label>Email (optional)<input type="email" value={validateForm.email} onChange={(e) => setValidateForm({ ...validateForm, email: e.target.value })} /></label>
+          <button className="btn btn-ghost btn-sm" type="submit">Validate</button>
+        </form>
+        {validateResult && (
+          <div className="crm-preview">
+            <strong>{validateResult.valid ? "Coupon valid" : `Not valid: ${humanize(String(validateResult.reason))}`}</strong>
+            {validateResult.valid && (
+              <div className="crm-milestones" style={{ marginTop: "0.4rem" }}>
+                <span className="badge badge-info">Code {String(validateResult.coupon_code)}</span>
+                <span className="badge badge-neutral">{String(validateResult.discount_label)}</span>
+                <span className="badge badge-neutral">Original {formatMoney(validateResult.original_price)}</span>
+                <span className="badge badge-success">Discount {formatMoney(validateResult.discount_applied)}</span>
+                <span className="badge badge-success">Final {formatMoney(validateResult.final_price)}</span>
+                {Number(validateResult.trial_extension_days) > 0 && <span className="badge badge-warning">+{String(validateResult.trial_extension_days)} trial days</span>}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="card-head"><div><h4>Coupon campaigns</h4></div></div>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Campaign</th><th>Mode</th><th>Code</th><th>Discount</th><th>Validity</th><th>Limits</th><th>Status</th><th className="num">Assigned</th><th className="num">Emailed</th><th className="num">Viewed</th><th className="num">Applied</th><th className="num">Redeemed</th><th className="num">Paid</th><th className="num">Revenue</th><th /></tr></thead>
+          <tbody>
+            {campaigns.map((c) => (
+              <tr key={String(c.id)}>
+                <td><strong>{String(c.name)}</strong><div className="muted small">{String(c.description ?? "")}</div></td>
+                <td>{humanize(String(c.mode))}</td>
+                <td>{c.shared_coupon_code ? <code>{String(c.shared_coupon_code)}</code> : <span className="muted small">Unique per lead</span>}</td>
+                <td>{humanize(String(c.discount_type))} {String(c.discount_value)}</td>
+                <td>{c.starts_at ? formatDate(String(c.starts_at)) : "—"} → {c.expires_at ? formatDate(String(c.expires_at)) : "—"}</td>
+                <td className="small">Max {c.max_redemptions ?? "∞"} total · {String(c.max_redemptions_per_customer)}/customer</td>
+                <td><span className={`badge ${tone(String(c.status))}`}>{humanize(String(c.status))}</span></td>
+                <td className="num">{String(c.assignments ?? 0)}</td><td className="num">{String(c.emailed ?? 0)}</td>
+                <td className="num">{String(c.viewed ?? 0)}</td><td className="num">{String(c.applied ?? 0)}</td>
+                <td className="num">{String(c.redeemed ?? 0)}</td><td className="num">{String(c.payments_completed ?? 0)}</td>
+                <td className="num">{formatMoney(c.revenue)}</td>
+                <td><div className="crm-actions">
+                  <button className="btn btn-ghost btn-sm" onClick={() => void openDetail(String(c.id))}>Open</button>
+                  {c.status !== "active" && <button className="btn btn-ghost btn-sm" onClick={() => void setStatus(c, "active")}>Activate</button>}
+                  {c.status === "active" && <button className="btn btn-ghost btn-sm" onClick={() => void setStatus(c, "paused")}>Pause</button>}
+                  {c.status !== "cancelled" && <button className="btn btn-danger-ghost btn-sm" onClick={() => void setStatus(c, "cancelled")}>Cancel</button>}
+                </div></td>
+              </tr>
+            ))}
+            {campaigns.length === 0 && <tr><td colSpan={15} className="muted">No coupon campaigns yet.</td></tr>}
+          </tbody>
+        </table></div>
+      </section>
+
+      {detail && (
+        <section className="card">
+          <div className="card-head">
+            <div><h4>{String(detail.name)}</h4><p className="muted">{humanize(String(detail.mode))} · {humanize(String(detail.discount_type))} {String(detail.discount_value)} · Status {humanize(String(detail.status))}</p></div>
+            <button className="btn btn-ghost btn-sm" onClick={() => { setDetail(null); setGenerated([]); }}>Close</button>
+          </div>
+          <h4>Generate / assign coupons</h4>
+          <input placeholder="Filter leads…" value={leadSearch} onChange={(e) => setLeadSearch(e.target.value)} />
+          <div className="crm-audience-list" style={{ marginTop: "0.4rem" }}>
+            {filteredLeads.map((l) => (
+              <label key={String(l.id)} className="inline-check">
+                <input type="checkbox" checked={selectedLeads.has(String(l.id))} onChange={() => {
+                  setSelectedLeads((current) => { const next = new Set(current); if (next.has(String(l.id))) next.delete(String(l.id)); else next.add(String(l.id)); return next; });
+                }} />
+                {String(l.company_name)} · {String(l.email ?? "no email")} · {String(l.lead_number)}
+              </label>
+            ))}
+          </div>
+          <div className="inline-form">
+            <button className="btn btn-primary btn-sm" disabled={selectedLeads.size === 0} onClick={() => void generateCoupons()}>Generate / assign for {selectedLeads.size} lead(s)</button>
+          </div>
+          {generated.length > 0 && (
+            <div className="crm-preview">
+              <strong>Generated coupons</strong>
+              <div className="crm-milestones" style={{ marginTop: "0.4rem" }}>
+                {generated.map((g) => <span key={String(g.assignment_id)} className="badge badge-info"><code>{String(g.code)}</code> · {String(g.lead_id)}</span>)}
+              </div>
+            </div>
+          )}
+          <h4 style={{ marginTop: "1rem" }}>Coupons</h4>
+          <div className="table-wrap"><table>
+            <thead><tr><th>Code</th><th>Mode</th><th>Assigned lead</th><th>Assignment</th><th>Expires</th><th>Coupon status</th><th>Emailed</th><th>Clicked</th><th>Applied</th><th>Redeemed</th></tr></thead>
+            <tbody>{((detail.coupons as CRMRecord[] | undefined) ?? []).map((c) => (
+              <tr key={String(c.id)}>
+                <td><code>{String(c.code)}</code></td><td>{humanize(String(c.mode))}</td>
+                <td>{c.company_name ? `${String(c.company_name)} (${String(c.lead_number)})` : String(c.assigned_to_email ?? "—")}</td>
+                <td><span className={`badge ${tone(String(c.assignment_status ?? c.status))}`}>{humanize(String(c.assignment_status ?? c.status))}</span></td>
+                <td>{c.expires_at ? formatDate(String(c.expires_at)) : "—"}</td>
+                <td>{humanize(String(c.status))}</td>
+                <td>{dt(c.emailed_at ? String(c.emailed_at) : null)}</td><td>{dt(c.clicked_at ? String(c.clicked_at) : null)}</td>
+                <td>{dt(c.applied_at ? String(c.applied_at) : null)}</td><td>{dt(c.redeemed_at ? String(c.redeemed_at) : null)}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+          <h4 style={{ marginTop: "1rem" }}>Redemptions for this campaign</h4>
+          <div className="table-wrap"><table>
+            <thead><tr><th>Code</th><th>Lead</th><th>Tenant</th><th>Plan</th><th className="num">Original</th><th className="num">Discount</th><th className="num">Final</th><th>Payment</th><th>Status</th><th>Applied</th><th>Paid</th></tr></thead>
+            <tbody>{((detail.redemptions as CRMRecord[] | undefined) ?? []).map((r) => (
+              <tr key={String(r.id)}>
+                <td><code>{String(r.coupon_code)}</code></td><td>{String(r.company_name ?? r.lead_number ?? "—")}</td>
+                <td>{String(r.tenant_name ?? "—")}</td><td>{String(r.plan_code ?? "—")}</td>
+                <td className="num">{formatMoney(r.original_price)}</td><td className="num">{formatMoney(r.discount_applied)}</td>
+                <td className="num">{formatMoney(r.final_price)}</td>
+                <td><span className={`badge ${r.payment_status === "paid" ? "badge-success" : "badge-warning"}`}>{humanize(String(r.payment_status))}</span></td>
+                <td>{humanize(String(r.redemption_status))}</td>
+                <td>{dt(String(r.applied_at))}</td><td>{dt(r.payment_completed_at ? String(r.payment_completed_at) : null)}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        </section>
+      )}
+
+      <section className="card">
+        <div className="card-head"><div><h4>All coupons</h4></div></div>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Code</th><th>Campaign</th><th>Lead</th><th>Status</th><th className="num">Applied</th><th className="num">Redeemed</th><th>Emailed</th><th>Clicked</th><th /></tr></thead>
+          <tbody>
+            {coupons.map((c) => (
+              <tr key={String(c.id)}>
+                <td><code>{String(c.code)}</code></td><td>{String(c.coupon_campaign_name)}</td>
+                <td>{c.company_name ? String(c.company_name) : String(c.assigned_to_email ?? "Shared / unassigned")}</td>
+                <td><span className={`badge ${tone(String(c.status))}`}>{humanize(String(c.status))}</span></td>
+                <td className="num">{String(c.redemption_count ?? 0)}</td><td className="num">{String(c.redeemed_count ?? 0)}</td>
+                <td>{dt(c.emailed_at ? String(c.emailed_at) : null)}</td><td>{dt(c.clicked_at ? String(c.clicked_at) : null)}</td>
+                <td><div className="crm-actions">
+                  {c.status !== "revoked" && <button className="btn btn-danger-ghost btn-sm" onClick={() => void changeCouponStatus(String(c.id), "revoked")}>Revoke</button>}
+                  {c.status === "revoked" && <button className="btn btn-ghost btn-sm" onClick={() => void changeCouponStatus(String(c.id), "active")}>Reactivate</button>}
+                </div></td>
+              </tr>
+            ))}
+            {coupons.length === 0 && <tr><td colSpan={9} className="muted">No coupons generated yet.</td></tr>}
+          </tbody>
+        </table></div>
+      </section>
+
+      <section className="card">
+        <div className="card-head"><div><h4>Coupon redemptions</h4><p className="muted">Application, redemption and payment completion are tracked separately.</p></div></div>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Coupon</th><th>Campaign</th><th>Lead / tenant</th><th>Plan</th><th className="num">Original</th><th className="num">Discount</th><th className="num">Final</th><th>Payment</th><th>Redemption status</th><th>Applied</th><th>Payment completed</th></tr></thead>
+          <tbody>
+            {redemptions.map((r) => (
+              <tr key={String(r.id)}>
+                <td><code>{String(r.coupon_code)}</code></td><td>{String(r.coupon_campaign_name)}</td>
+                <td>{String(r.company_name ?? r.lead_number ?? "—")}{r.tenant_name ? ` → ${String(r.tenant_name)}` : ""}</td>
+                <td>{String(r.plan_code ?? "—")}</td><td className="num">{formatMoney(r.original_price)}</td>
+                <td className="num">{formatMoney(r.discount_applied)}</td><td className="num">{formatMoney(r.final_price)}</td>
+                <td><span className={`badge ${r.payment_status === "paid" ? "badge-success" : "badge-warning"}`}>{humanize(String(r.payment_status))}</span></td>
+                <td>{humanize(String(r.redemption_status))}</td><td>{dt(String(r.applied_at))}</td>
+                <td>{dt(r.payment_completed_at ? String(r.payment_completed_at) : null)}</td>
+              </tr>
+            ))}
+            {redemptions.length === 0 && <tr><td colSpan={11} className="muted">No coupon redemptions yet.</td></tr>}
+          </tbody>
+        </table></div>
+      </section>
+
+      <section className="card">
+        <div className="card-head"><div><h4>Signup attribution &amp; reconciliation</h4><p className="muted">Opaque click tokens and verified email matching; ambiguous signups are never merged automatically.</p></div></div>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Registered email</th><th>Status</th><th>Method</th><th>Source</th><th>Lead</th><th>Attributed campaign</th><th>Coupon</th><th>Signed up</th><th>Reconcile</th></tr></thead>
+          <tbody>
+            {attributions.map((a) => (
+              <tr key={String(a.id)}>
+                <td>{String(a.registered_email)}</td>
+                <td><span className={`badge ${tone(String(a.status))}`}>{humanize(String(a.status))}</span></td>
+                <td>{humanize(String(a.match_method))}</td><td>{humanize(String(a.registration_source))}</td>
+                <td>{String(a.lead_number ?? "—")}</td><td>{String(a.attributed_campaign_name ?? "—")}</td>
+                <td>{String(a.coupon_code ?? "—")}</td><td>{dt(String(a.signup_at))}</td>
+                <td>
+                  {(a.status === "needs_review" || a.status === "unattributed") && (
+                    <div className="crm-actions">
+                      <select value={reconcileLeads[String(a.id)] ?? ""} onChange={(e) => setReconcileLeads({ ...reconcileLeads, [String(a.id)]: e.target.value })}>
+                        <option value="">Select lead…</option>
+                        {leads.map((l) => <option key={String(l.id)} value={String(l.id)}>{String(l.company_name)} — {String(l.lead_number)}</option>)}
+                      </select>
+                      <button className="btn btn-ghost btn-sm" disabled={!reconcileLeads[String(a.id)]} onClick={() => void reconcile(String(a.id))}>Link</button>
+                    </div>
+                  )}
+                </td>
+              </tr>
+            ))}
+            {attributions.length === 0 && <tr><td colSpan={9} className="muted">No signup attributions yet.</td></tr>}
+          </tbody>
+        </table></div>
+      </section>
+    </>
+  );
+}
 
 function OffersSection({ notify }: NotifyProps) {
   const [offers, setOffers] = useState<CRMRecord[]>([]);
@@ -2050,9 +2648,18 @@ function FeaturesSection({ notify }: NotifyProps) {
 // ---------------------------------------------------------------------------
 
 function SettingsSection({ notify }: NotifyProps) {
-  const [form, setForm] = useState({ timezone: "Asia/Kolkata", quiet_hours_start: "20", quiet_hours_end: "8", daily_send_limit: "200", reminder_hours_before: "24", sewio_website: "", default_sequence: "[]", discovery_fields: "[]" });
+  const [form, setForm] = useState({
+    timezone: "Asia/Kolkata", quiet_hours_start: "20", quiet_hours_end: "8", daily_send_limit: "200",
+    reminder_hours_before: "24", sewio_website: "", default_sequence: "[]", discovery_fields: "[]",
+    attribution_model: "last_touch", attribution_window_days: "30", signup_unmatched_action: "record_unattributed",
+    tracking_link_ttl_days: "180", open_tracking_enabled: true, automation_rules: "{}",
+    crm_event_retention_days: "180", crm_tracking_link_grace_days: "30",
+    crm_webhook_receipt_retention_days: "30", crm_automation_log_retention_days: "365",
+    crm_internal_notification_retention_days: "90",
+  });
   const [stages, setStages] = useState<CRMRecord[]>([]);
   const [weights, setWeights] = useState<CRMRecord[]>([]);
+  const [engagementWeights, setEngagementWeights] = useState<CRMRecord[]>([]);
   const [stageForm, setStageForm] = useState({ code: "", name: "", sort_order: "150", is_terminal: false });
   const [imports, setImports] = useState<CRMRecord[]>([]);
   const [audit, setAudit] = useState<CRMRecord[]>([]);
@@ -2060,7 +2667,9 @@ function SettingsSection({ notify }: NotifyProps) {
   async function load() {
     notify.setError(null);
     try {
-      const [cfg, imp, auditRes] = await Promise.all([crmApi.settings(), crmApi.imports(), crmApi.auditLogs()]);
+      const [cfg, imp, auditRes, engWeights] = await Promise.all([
+        crmApi.settings(), crmApi.imports(), crmApi.auditLogs(), crmApi.engagementWeights(),
+      ]);
       const s = (cfg.data.settings as CRMRecord) ?? {};
       setForm({
         timezone: String(s.timezone ?? "Asia/Kolkata"), quiet_hours_start: String(s.quiet_hours_start ?? 20),
@@ -2068,9 +2677,21 @@ function SettingsSection({ notify }: NotifyProps) {
         reminder_hours_before: String(s.reminder_hours_before ?? 24), sewio_website: String(s.sewio_website ?? ""),
         default_sequence: JSON.stringify(s.default_sequence ?? [], null, 2),
         discovery_fields: JSON.stringify(s.discovery_fields ?? [], null, 2),
+        attribution_model: String(s.attribution_model ?? "last_touch"),
+        attribution_window_days: String(s.attribution_window_days ?? 30),
+        signup_unmatched_action: String(s.signup_unmatched_action ?? "record_unattributed"),
+        tracking_link_ttl_days: String(s.tracking_link_ttl_days ?? 180),
+        open_tracking_enabled: s.open_tracking_enabled !== false,
+        automation_rules: JSON.stringify(s.automation_rules ?? {}, null, 2),
+        crm_event_retention_days: String(s.crm_event_retention_days ?? 180),
+        crm_tracking_link_grace_days: String(s.crm_tracking_link_grace_days ?? 30),
+        crm_webhook_receipt_retention_days: String(s.crm_webhook_receipt_retention_days ?? 30),
+        crm_automation_log_retention_days: String(s.crm_automation_log_retention_days ?? 365),
+        crm_internal_notification_retention_days: String(s.crm_internal_notification_retention_days ?? 90),
       });
       setStages((cfg.data.pipeline_stages as CRMRecord[]) ?? []);
       setWeights((cfg.data.scoring_weights as CRMRecord[]) ?? []);
+      setEngagementWeights(engWeights.data);
       setImports(imp.data); setAudit(auditRes.data);
     } catch (err) { notify.setError(errText(err, "Could not load CRM settings.")); }
   }
@@ -2078,15 +2699,27 @@ function SettingsSection({ notify }: NotifyProps) {
 
   async function saveSettings(event: FormEvent) {
     event.preventDefault();
-    let sequence: unknown; let fields: unknown;
-    try { sequence = JSON.parse(form.default_sequence); fields = JSON.parse(form.discovery_fields); }
-    catch { notify.setError("Default sequence and discovery fields must be valid JSON."); return; }
+    let sequence: unknown; let fields: unknown; let rules: unknown;
+    try {
+      sequence = JSON.parse(form.default_sequence);
+      fields = JSON.parse(form.discovery_fields);
+      rules = JSON.parse(form.automation_rules);
+    } catch { notify.setError("Default sequence, discovery fields and automation rules must be valid JSON."); return; }
     try {
       await crmApi.updateSettings({
         timezone: form.timezone, quiet_hours_start: Number(form.quiet_hours_start),
         quiet_hours_end: Number(form.quiet_hours_end), daily_send_limit: Number(form.daily_send_limit),
         reminder_hours_before: Number(form.reminder_hours_before), sewio_website: form.sewio_website,
         default_sequence: sequence, discovery_fields: fields,
+        attribution_model: form.attribution_model, attribution_window_days: Number(form.attribution_window_days),
+        signup_unmatched_action: form.signup_unmatched_action,
+        tracking_link_ttl_days: Number(form.tracking_link_ttl_days),
+        open_tracking_enabled: form.open_tracking_enabled, automation_rules: rules,
+        crm_event_retention_days: Number(form.crm_event_retention_days),
+        crm_tracking_link_grace_days: Number(form.crm_tracking_link_grace_days),
+        crm_webhook_receipt_retention_days: Number(form.crm_webhook_receipt_retention_days),
+        crm_automation_log_retention_days: Number(form.crm_automation_log_retention_days),
+        crm_internal_notification_retention_days: Number(form.crm_internal_notification_retention_days),
       });
       notify.setNotice("CRM settings saved.");
       await load();
@@ -2099,6 +2732,14 @@ function SettingsSection({ notify }: NotifyProps) {
       notify.setNotice("Scoring weights saved and automatic lead scores recalculated.");
       await load();
     } catch (err) { notify.setError(errText(err, "Could not save scoring weights.")); }
+  }
+
+  async function saveEngagementWeights() {
+    try {
+      await crmApi.updateEngagementWeights(engagementWeights.map((w) => ({ factor_key: w.factor_key, weight: Number(w.weight), enabled: Boolean(w.enabled) })));
+      notify.setNotice("Engagement weights saved and lead engagement scores recalculated.");
+      await load();
+    } catch (err) { notify.setError(errText(err, "Could not save engagement weights.")); }
   }
 
   async function addStage(event: FormEvent) {
@@ -2130,10 +2771,46 @@ function SettingsSection({ notify }: NotifyProps) {
           <label>Quiet hours end (0–23)<input type="number" min={0} max={23} value={form.quiet_hours_end} onChange={(e) => setForm({ ...form, quiet_hours_end: e.target.value })} /></label>
           <label>Daily send limit<input type="number" min={1} value={form.daily_send_limit} onChange={(e) => setForm({ ...form, daily_send_limit: e.target.value })} /></label>
           <label>Reminder hours before due<input type="number" min={0} value={form.reminder_hours_before} onChange={(e) => setForm({ ...form, reminder_hours_before: e.target.value })} /></label>
+          <label>Attribution model<select value={form.attribution_model} onChange={(e) => setForm({ ...form, attribution_model: e.target.value })}>
+            <option value="last_touch">Last touch</option>
+            <option value="first_touch">First touch</option>
+          </select></label>
+          <label>Attribution window (days)<input type="number" min={1} value={form.attribution_window_days} onChange={(e) => setForm({ ...form, attribution_window_days: e.target.value })} /></label>
+          <label>Unmatched signup action<select value={form.signup_unmatched_action} onChange={(e) => setForm({ ...form, signup_unmatched_action: e.target.value })}>
+            <option value="record_unattributed">Record unattributed registration</option>
+            <option value="create_lead">Create new CRM lead</option>
+          </select></label>
+          <label>Tracking link / pixel TTL (days)<input type="number" min={1} value={form.tracking_link_ttl_days} onChange={(e) => setForm({ ...form, tracking_link_ttl_days: e.target.value })} /></label>
+          <label className="inline-check"><input type="checkbox" checked={form.open_tracking_enabled} onChange={(e) => setForm({ ...form, open_tracking_enabled: e.target.checked })} /> Open tracking enabled by default (campaigns can disable it)</label>
+          <label>CRM event / click retention (days)<input type="number" min={1} max={3650} value={form.crm_event_retention_days} onChange={(e) => setForm({ ...form, crm_event_retention_days: e.target.value })} /></label>
+          <label>Expired link / token grace (days)<input type="number" min={1} max={3650} value={form.crm_tracking_link_grace_days} onChange={(e) => setForm({ ...form, crm_tracking_link_grace_days: e.target.value })} /></label>
+          <label>Webhook receipt retention (days)<input type="number" min={1} max={3650} value={form.crm_webhook_receipt_retention_days} onChange={(e) => setForm({ ...form, crm_webhook_receipt_retention_days: e.target.value })} /></label>
+          <label>Automation log retention (days)<input type="number" min={1} max={3650} value={form.crm_automation_log_retention_days} onChange={(e) => setForm({ ...form, crm_automation_log_retention_days: e.target.value })} /></label>
+          <label>Internal notification retention (days)<input type="number" min={1} max={3650} value={form.crm_internal_notification_retention_days} onChange={(e) => setForm({ ...form, crm_internal_notification_retention_days: e.target.value })} /></label>
+          <label style={{ gridColumn: "1 / -1" }}>Automation rules (JSON)<textarea rows={7} value={form.automation_rules} onChange={(e) => setForm({ ...form, automation_rules: e.target.value })} /></label>
           <label style={{ gridColumn: "1 / -1" }}>Default sequence steps (JSON)<textarea rows={7} value={form.default_sequence} onChange={(e) => setForm({ ...form, default_sequence: e.target.value })} /></label>
           <label style={{ gridColumn: "1 / -1" }}>Discovery fields (JSON array of key/label/type)<textarea rows={9} value={form.discovery_fields} onChange={(e) => setForm({ ...form, discovery_fields: e.target.value })} /></label>
           <div className="crm-filter-actions"><button className="btn btn-primary" type="submit">Save settings</button></div>
         </form>
+      </section>
+
+      <section className="card">
+        <div className="card-head"><div><h4>Engagement scoring weights (separate from company-fit score)</h4><p className="muted">Meaningful actions carry stronger weight; email opens carry a deliberately low weight because open tracking is estimated and unreliable.</p></div></div>
+        <div className="table-wrap"><table>
+          <thead><tr><th>Engagement signal</th><th className="num">Weight</th><th>Enabled</th></tr></thead>
+          <tbody>
+            {engagementWeights.map((w, idx) => (
+              <tr key={String(w.factor_key)}>
+                <td><strong>{String(w.label)}</strong><div className="muted small">{String(w.description ?? "")}</div></td>
+                <td className="num"><input type="number" min={0} max={100} aria-label={`Engagement weight for ${String(w.label)}`} value={String(w.weight)}
+                  onChange={(e) => { const next = [...engagementWeights]; next[idx] = { ...w, weight: e.target.value }; setEngagementWeights(next); }} style={{ width: 80 }} /></td>
+                <td><input type="checkbox" aria-label={`Enable engagement signal ${String(w.label)}`} checked={Boolean(w.enabled)}
+                  onChange={(e) => { const next = [...engagementWeights]; next[idx] = { ...w, enabled: e.target.checked }; setEngagementWeights(next); }} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table></div>
+        <div className="inline-form"><button className="btn btn-primary btn-sm" onClick={() => void saveEngagementWeights()}>Save engagement weights</button></div>
       </section>
 
       <div className="two-col">
@@ -2168,9 +2845,9 @@ function SettingsSection({ notify }: NotifyProps) {
               {weights.map((w, idx) => (
                 <tr key={String(w.factor_key)}>
                   <td><strong>{String(w.label)}</strong><div className="muted small">{String(w.description ?? "")}</div></td>
-                  <td className="num"><input type="number" min={0} max={100} value={String(w.weight)}
+                  <td className="num"><input type="number" min={0} max={100} aria-label={`Fit weight for ${String(w.label)}`} value={String(w.weight)}
                     onChange={(e) => { const next = [...weights]; next[idx] = { ...w, weight: e.target.value }; setWeights(next); }} style={{ width: 80 }} /></td>
-                  <td><input type="checkbox" checked={Boolean(w.enabled)}
+                  <td><input type="checkbox" aria-label={`Enable fit factor ${String(w.label)}`} checked={Boolean(w.enabled)}
                     onChange={(e) => { const next = [...weights]; next[idx] = { ...w, enabled: e.target.checked }; setWeights(next); }} /></td>
                 </tr>
               ))}

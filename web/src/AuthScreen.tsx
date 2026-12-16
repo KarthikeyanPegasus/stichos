@@ -10,13 +10,29 @@ type Props = {
   loginOnly?: boolean;
 };
 
+function attributionParams() {
+  const params = new URLSearchParams(window.location.search);
+  const storedSatt = window.sessionStorage.getItem("sewio_satt") ?? "";
+  const storedCoupon = window.sessionStorage.getItem("sewio_coupon") ?? "";
+  const satt = params.get("satt") ?? storedSatt;
+  const coupon = params.get("coupon") ?? params.get("coupon_code") ?? storedCoupon;
+  if (params.get("satt")) window.sessionStorage.setItem("sewio_satt", params.get("satt") ?? "");
+  if (params.get("coupon") || params.get("coupon_code")) {
+    window.sessionStorage.setItem("sewio_coupon", params.get("coupon") ?? params.get("coupon_code") ?? "");
+  }
+  return { satt, coupon };
+}
+
 export function AuthScreen({ config, onAuthenticated, tenantName, loginOnly = false }: Props) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const initialParams = new URLSearchParams(window.location.search);
+  const [mode, setMode] = useState<"login" | "register">(initialParams.get("signup") === "1" ? "register" : "login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [businessName, setBusinessName] = useState("");
-  const [referralCode, setReferralCode] = useState(() => new URLSearchParams(window.location.search).get("ref") ?? "");
+  const [referralCode, setReferralCode] = useState(() => initialParams.get("ref") ?? "");
+  const [couponCode, setCouponCode] = useState(() => attributionParams().coupon);
+  const [attributionToken] = useState(() => attributionParams().satt);
   const [error, setError] = useState<string | null>(
     new URLSearchParams(window.location.search).get("error") === "sso_failed"
       ? "Google sign-in could not be completed. Please try again."
@@ -33,7 +49,16 @@ export function AuthScreen({ config, onAuthenticated, tenantName, loginOnly = fa
       const result =
         mode === "login"
           ? await api.login(email, password)
-          : await api.register({ email, password, display_name: displayName, business_name: businessName, referral_code: referralCode || undefined });
+          : await api.register({
+              email, password, display_name: displayName, business_name: businessName,
+              referral_code: referralCode || undefined,
+              attribution_token: attributionToken || undefined,
+              coupon_code: couponCode || undefined,
+            });
+      if (mode === "register") {
+        window.sessionStorage.removeItem("sewio_satt");
+        window.sessionStorage.removeItem("sewio_coupon");
+      }
       onAuthenticated(result.data);
     } catch (err) {
       if (err instanceof ApiError) {
@@ -73,7 +98,7 @@ export function AuthScreen({ config, onAuthenticated, tenantName, loginOnly = fa
 
           {config?.google_sso_enabled && (
             <>
-              <a className="btn btn-google" href={`/api/v1/auth/google/start?redirect=${encodeURIComponent(window.location.pathname)}`}>
+              <a className="btn btn-google" href={`/api/v1/auth/google/start?redirect=${encodeURIComponent(window.location.pathname)}${attributionToken ? `&satt=${encodeURIComponent(attributionToken)}` : ""}${couponCode ? `&coupon=${encodeURIComponent(couponCode)}` : ""}`}>
                 <GoogleIcon />
                 Continue with Google
               </a>
@@ -110,6 +135,14 @@ export function AuthScreen({ config, onAuthenticated, tenantName, loginOnly = fa
                     value={referralCode}
                     onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
                     placeholder="PARTNER10"
+                  />
+                </label>
+                <label>
+                  Coupon code (optional)
+                  <input
+                    value={couponCode}
+                    onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                    placeholder="SEWIO20"
                   />
                 </label>
               </>

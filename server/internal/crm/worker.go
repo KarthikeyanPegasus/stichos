@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -83,12 +84,19 @@ func (w *Worker) Run(ctx context.Context) {
 	}
 }
 
-// ProcessOnce delivers due campaign emails and sends follow-up reminders.
+// ProcessOnce delivers due campaign emails, sends follow-up reminders, runs
+// engagement automation and flushes queued internal notifications.
 func (w *Worker) ProcessOnce(ctx context.Context) error {
 	if err := w.ProcessCampaignsOnce(ctx); err != nil {
 		return err
 	}
-	return w.ProcessRemindersOnce(ctx)
+	if err := w.ProcessEngagementAutomationOnce(ctx); err != nil {
+		return err
+	}
+	if err := w.ProcessRemindersOnce(ctx); err != nil {
+		return err
+	}
+	return w.ProcessInternalNotificationsOnce(ctx)
 }
 
 type campaignRow struct {
@@ -97,12 +105,16 @@ type campaignRow struct {
 	quietStart         int
 	quietEnd           int
 	steps              []SequenceStep
+	couponCampaignID   *string
+	openTracking       bool
+	clickTracking      bool
 }
 
 // ProcessCampaignsOnce sends due sequence steps for all active campaigns.
 func (w *Worker) ProcessCampaignsOnce(ctx context.Context) error {
 	rows, err := w.pool.Query(ctx, `
-		SELECT id, name, timezone, daily_limit, quiet_hours_start, quiet_hours_end, steps
+		SELECT id, name, timezone, daily_limit, quiet_hours_start, quiet_hours_end, steps,
+		       coupon_campaign_id::text, open_tracking_enabled, click_tracking_enabled
 		FROM crm_campaigns WHERE status='active' ORDER BY created_at`)
 	if err != nil {
 		return err
@@ -111,7 +123,8 @@ func (w *Worker) ProcessCampaignsOnce(ctx context.Context) error {
 	for rows.Next() {
 		var c campaignRow
 		var stepsRaw []byte
-		if err := rows.Scan(&c.id, &c.name, &c.timezone, &c.dailyLimit, &c.quietStart, &c.quietEnd, &stepsRaw); err != nil {
+		if err := rows.Scan(&c.id, &c.name, &c.timezone, &c.dailyLimit, &c.quietStart, &c.quietEnd, &stepsRaw,
+			&c.couponCampaignID, &c.openTracking, &c.clickTracking); err != nil {
 			rows.Close()
 			return err
 		}
@@ -316,25 +329,60 @@ func (w *Worker) processRecipient(ctx context.Context, c campaignRow, recipientI
 	var logID string
 	var attempt int
 	var existingStatus string
+	var coupon *CampaignCoupon
+	var unsubscribeHeader string
 	err = w.pool.QueryRow(ctx, `SELECT id, status, attempt_count FROM crm_email_logs WHERE idempotency_key=$1`, idempotencyKey).
 		Scan(&logID, &existingStatus, &attempt)
 	if err == nil {
 		if existingStatus == "sent" || existingStatus == "sending" {
 			return w.advanceRecipient(ctx, recipientID, leadID, step, steps, enrolledAt, loc, now)
 		}
+		if existingStatus == "bounced" || existingStatus == "unsubscribed" || existingStatus == "suppressed" || existingStatus == "skipped" {
+			return w.advanceRecipient(ctx, recipientID, leadID, step, steps, enrolledAt, loc, now)
+		}
+		if existingStatus != "failed" && existingStatus != "queued" {
+			return w.advanceRecipient(ctx, recipientID, leadID, step, steps, enrolledAt, loc, now)
+		}
 		if attempt >= w.maxAttempts {
 			return stopOrPause("stopped", "send_failed")
 		}
 		_, err = w.pool.Exec(ctx, `
-			UPDATE crm_email_logs SET status='sending', attempt_count=attempt_count+1, updated_at=now() WHERE id=$1`, logID)
+			UPDATE crm_email_logs SET status='sending', delivery_status='sending', attempt_count=attempt_count+1, updated_at=now() WHERE id=$1`, logID)
 		if err != nil {
 			return err
 		}
 		attempt++
+		if c.couponCampaignID != nil && *c.couponCampaignID != "" {
+			coupon = w.loadCouponForLead(ctx, leadID, *c.couponCampaignID)
+		}
 	} else if errors.Is(err, pgx.ErrNoRows) {
+		// Coupon templates must never send without a valid assigned coupon.
+		usesCouponVars := strings.Contains(subject, "{{coupon_") || strings.Contains(body, "{{coupon_")
+		if usesCouponVars && (c.couponCampaignID == nil || *c.couponCampaignID == "") {
+			return stopOrPause("stopped", "coupon_unavailable")
+		}
+		if c.couponCampaignID != nil && *c.couponCampaignID != "" {
+			coupon, err = w.ensureCampaignCoupon(ctx, leadID, *c.couponCampaignID, c.id, now)
+			if err != nil {
+				slog.Warn("crm coupon assignment failed; email not sent", "lead", leadID, "campaign", c.id, "error", err)
+				return stopOrPause("stopped", "coupon_unavailable")
+			}
+		}
 		vars, err := w.templateVars(ctx, leadID, lead, now)
 		if err != nil {
 			return err
+		}
+		if coupon != nil {
+			expiry := ""
+			if coupon.ExpiresAt != nil {
+				expiry = coupon.ExpiresAt.Format("02 Jan 2006")
+			}
+			redemptionURL := w.baseURL + "/?signup=1&coupon=" + url.QueryEscape(coupon.CouponCode)
+			vars["coupon_code"] = coupon.CouponCode
+			vars["coupon_discount"] = FormatCouponDiscount(coupon.DiscountType, coupon.DiscountValue)
+			vars["coupon_expiry"] = expiry
+			vars["coupon_campaign"] = coupon.CouponCampaign
+			vars["coupon_redemption_url"] = redemptionURL
 		}
 		token, err := w.ensureUnsubscribeToken(ctx, leadID, lead.email)
 		if err != nil {
@@ -343,20 +391,48 @@ func (w *Worker) processRecipient(ctx context.Context, c campaignRow, recipientI
 		subject = RenderTemplate(subject, vars)
 		body = RenderTemplate(body, vars)
 		unsubscribeURL := w.baseURL + "/api/v1/public/crm/unsubscribe/" + token
+		unsubscribeHeader = unsubscribeURL
 		body = UnsubscribeFooter(body, unsubscribeURL)
-		err = w.pool.QueryRow(ctx, `
+		openTracking := c.openTracking && w.boolSetting(ctx, "open_tracking_enabled", true)
+		ttlDays := w.settingsInt(ctx, "tracking_link_ttl_days", 180)
+		if ttlDays <= 0 {
+			ttlDays = 180
+		}
+		expiresAt := now.AddDate(0, 0, ttlDays)
+		trackingToken := RandomToken(24)
+
+		tx, txErr := w.pool.Begin(ctx)
+		if txErr != nil {
+			return txErr
+		}
+		insertErr := tx.QueryRow(ctx, `
 			INSERT INTO crm_email_logs
 				(campaign_id, recipient_id, lead_id, template_id, template_key, to_email, subject, body,
-				 status, idempotency_key, attempt_count, scheduled_for, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'sending',$9,1,$10,$10)
-			ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
+				 status, delivery_status, idempotency_key, attempt_count, scheduled_for, created_at,
+				 tracking_token, open_tracking_enabled)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'sending','sending',$9,1,$10,$10,$11,$12)
+			ON CONFLICT (idempotency_key) DO NOTHING RETURNING id::text`,
 			c.id, recipientID, leadID, templateID, step.TemplateKey, lead.email, subject, body,
-			idempotencyKey, now).Scan(&logID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
+			idempotencyKey, now, trackingToken, openTracking).Scan(&logID)
+		if insertErr != nil {
+			_ = tx.Rollback(ctx)
+			if errors.Is(insertErr, pgx.ErrNoRows) {
 				// Another worker claimed it concurrently.
 				return nil
 			}
+			return insertErr
+		}
+		trackedBody, htmlBody, trackErr := w.buildTrackedContentTx(ctx, tx, c, logID, leadID, body,
+			unsubscribeURL, trackingToken, openTracking, c.clickTracking, expiresAt)
+		if trackErr != nil {
+			_ = tx.Rollback(ctx)
+			return trackErr
+		}
+		if _, err := tx.Exec(ctx, `UPDATE crm_email_logs SET body=$2, html_body=$3 WHERE id=$1`, logID, trackedBody, htmlBody); err != nil {
+			_ = tx.Rollback(ctx)
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
 		attempt = 1
@@ -366,25 +442,25 @@ func (w *Worker) processRecipient(ctx context.Context, c campaignRow, recipientI
 
 	if w.sender == nil {
 		_, _ = w.pool.Exec(ctx, `
-			UPDATE crm_email_logs SET status='failed', last_error='provider_not_configured', updated_at=now() WHERE id=$1`, logID)
+			UPDATE crm_email_logs SET status='failed', delivery_status='failed', last_error='provider_not_configured', updated_at=now() WHERE id=$1`, logID)
 		_, _ = w.pool.Exec(ctx, `
 			UPDATE crm_campaign_recipients SET next_send_at=$2, updated_at=now() WHERE id=$1`,
 			recipientID, now.Add(15*time.Minute))
 		return nil
 	}
 	// Fetch rendered content (for a retry the existing row already has it).
-	var toEmail, renderedSubject, renderedBody string
-	if err := w.pool.QueryRow(ctx, `SELECT to_email::text, subject, body FROM crm_email_logs WHERE id=$1`, logID).
-		Scan(&toEmail, &renderedSubject, &renderedBody); err != nil {
+	var toEmail, renderedSubject, renderedBody, renderedHTML string
+	if err := w.pool.QueryRow(ctx, `SELECT to_email::text, subject, body, COALESCE(html_body,'') FROM crm_email_logs WHERE id=$1`, logID).
+		Scan(&toEmail, &renderedSubject, &renderedBody, &renderedHTML); err != nil {
 		return err
 	}
 	providerID, sendErr := w.sender.Send(ctx, notify.Message{
-		To: toEmail, Subject: renderedSubject, Body: renderedBody,
-		Reference: idempotencyKey, From: "",
+		To: toEmail, Subject: renderedSubject, Body: renderedBody, HTMLBody: renderedHTML,
+		Reference: idempotencyKey, From: "", UnsubscribeURL: unsubscribeHeader,
 	})
 	if sendErr != nil {
 		_, _ = w.pool.Exec(ctx, `
-			UPDATE crm_email_logs SET status='failed', last_error=$2, updated_at=now() WHERE id=$1`,
+			UPDATE crm_email_logs SET status='failed', delivery_status='failed', last_error=$2, updated_at=now() WHERE id=$1`,
 			logID, Truncate(sendErr.Error(), 500))
 		_, _ = w.pool.Exec(ctx, `
 			UPDATE crm_campaign_recipients SET next_send_at=$2, updated_at=now() WHERE id=$1`,
@@ -392,13 +468,21 @@ func (w *Worker) processRecipient(ctx context.Context, c campaignRow, recipientI
 		return nil
 	}
 	_, _ = w.pool.Exec(ctx, `
-		UPDATE crm_email_logs SET status='sent', provider=$2, provider_message_id=$3, sent_at=now(),
+		UPDATE crm_email_logs SET status='sent', delivery_status='accepted', provider=$2, provider_message_id=$3, sent_at=now(),
 		       last_error=NULL, updated_at=now() WHERE id=$1`, logID, w.sender.Channel(), providerID)
+	if coupon == nil && c.couponCampaignID != nil && *c.couponCampaignID != "" {
+		coupon = w.loadCouponForLead(ctx, leadID, *c.couponCampaignID)
+	}
+	if coupon != nil {
+		if err := w.markCouponEmailed(ctx, coupon, leadID, logID, renderedSubject, now); err != nil {
+			slog.Warn("crm coupon emailed update failed", "lead", leadID, "error", err)
+		}
+	}
 	// Record activity and first-contacted milestone/status.
 	_, _ = w.pool.Exec(ctx, `
 		INSERT INTO crm_lead_activities (lead_id, activity_type, subject, body, metadata, created_by)
 		VALUES ($1,'email',$2,$3,$4,NULL)`,
-		leadID, renderedSubject, renderedBody, map[string]any{"campaign_id": c.id, "step_no": step.StepNo, "template_key": step.TemplateKey})
+		leadID, renderedSubject, renderedBody, map[string]any{"campaign_id": c.id, "step_no": step.StepNo, "template_key": step.TemplateKey, "email_log_id": logID})
 	_, _ = w.pool.Exec(ctx, `
 		UPDATE crm_leads SET last_contacted_at=now(),
 		       milestones = milestones || jsonb_build_object('first_contacted',
@@ -414,6 +498,96 @@ func (w *Worker) processRecipient(ctx context.Context, c campaignRow, recipientI
 		}
 	}
 	return w.advanceRecipient(ctx, recipientID, leadID, step, steps, enrolledAt, loc, now)
+}
+
+func (w *Worker) boolSetting(ctx context.Context, key string, fallback bool) bool {
+	var raw []byte
+	if err := w.pool.QueryRow(ctx, `SELECT value FROM crm_settings WHERE key=$1`, key).Scan(&raw); err != nil {
+		return fallback
+	}
+	var b bool
+	if json.Unmarshal(raw, &b) == nil {
+		return b
+	}
+	return fallback
+}
+
+// loadCouponForLead returns an existing coupon assignment for a lead/coupon
+// campaign without creating anything (used on retries).
+func (w *Worker) loadCouponForLead(ctx context.Context, leadID, couponCampaignID string) *CampaignCoupon {
+	var c CampaignCoupon
+	var expires *time.Time
+	var emailedAt *time.Time
+	err := w.pool.QueryRow(ctx, `
+		SELECT c.id::text, c.code, cc.name, cc.discount_type, cc.discount_value::float8,
+		       a.id::text, c.expires_at, a.emailed_at
+		FROM crm_coupons c
+		JOIN crm_coupon_campaigns cc ON cc.id=c.coupon_campaign_id
+		JOIN crm_coupon_assignments a ON a.coupon_id=c.id AND a.lead_id=$2
+		WHERE c.coupon_campaign_id=$1 AND c.lead_id=$2
+		ORDER BY c.created_at DESC LIMIT 1`, couponCampaignID, leadID).
+		Scan(&c.CouponID, &c.CouponCode, &c.CouponCampaign, &c.DiscountType, &c.DiscountValue,
+			&c.AssignmentID, &expires, &emailedAt)
+	if err != nil {
+		return nil
+	}
+	c.ExpiresAt = expires
+	c.EmailedBefore = emailedAt != nil
+	return &c
+}
+
+// buildTrackedContentTx rewrites validated destination URLs to opaque click
+// tracking links and builds the HTML body with an optional open pixel.
+func (w *Worker) buildTrackedContentTx(ctx context.Context, tx pgx.Tx, c campaignRow, logID, leadID, body, unsubscribeURL, trackingToken string, openTracking, clickTracking bool, expiresAt time.Time) (string, string, error) {
+	trackedBody := body
+	if clickTracking {
+		replacements := map[string]string{}
+		var replaceErr error
+		trackedBody = trackedURLPattern.ReplaceAllStringFunc(body, func(raw string) string {
+			if replaceErr != nil {
+				return raw
+			}
+			trimmed := strings.TrimRight(raw, ".,;:!?)")
+			suffix := raw[len(trimmed):]
+			if trimmed == unsubscribeURL || strings.HasPrefix(trimmed, w.baseURL+"/api/v1/public/crm/unsubscribe/") {
+				return raw
+			}
+			if existing, ok := replacements[trimmed]; ok {
+				return existing + suffix
+			}
+			destination, err := ValidateDestinationURL(trimmed)
+			if err != nil {
+				replaceErr = err
+				return raw
+			}
+			linkToken := RandomToken(24)
+			couponCode := ExtractCouponFromURL(destination)
+			var storedToken string
+			err = tx.QueryRow(ctx, `
+				INSERT INTO crm_email_tracking_links
+					(email_log_id, lead_id, campaign_id, original_url, token, coupon_code, expires_at)
+				VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7)
+				ON CONFLICT (email_log_id, original_url) DO UPDATE SET original_url=EXCLUDED.original_url
+				RETURNING token`,
+				logID, leadID, c.id, destination, linkToken, couponCode, expiresAt).Scan(&storedToken)
+			if err != nil {
+				replaceErr = err
+				return raw
+			}
+			tracked := w.baseURL + "/api/v1/public/crm/track/click/" + storedToken
+			replacements[trimmed] = tracked
+			return tracked + suffix
+		})
+		if replaceErr != nil {
+			return "", "", replaceErr
+		}
+	}
+	htmlBody := BuildHTMLBody(trackedBody)
+	if openTracking {
+		pixel := w.baseURL + "/api/v1/public/crm/track/open/" + trackingToken + ".gif"
+		htmlBody += "\n" + `<img src="` + pixel + `" width="1" height="1" alt="" style="display:none;border:0" />`
+	}
+	return trackedBody, htmlBody, nil
 }
 
 func (w *Worker) advanceRecipient(ctx context.Context, recipientID, leadID string, step SequenceStep, steps []SequenceStep, enrolledAt time.Time, loc *time.Location, now time.Time) error {
@@ -602,14 +776,14 @@ func (w *Worker) ProcessRemindersOnce(ctx context.Context) error {
 			// Email log gives a unified delivery log; dedupe with the reminder insert.
 			var logID string
 			_ = w.pool.QueryRow(ctx, `
-				INSERT INTO crm_email_logs (lead_id, to_email, subject, body, status, idempotency_key, attempt_count, scheduled_for)
-				VALUES ($1,$2::citext,$3,$4,'queued',$5,1,now())
+				INSERT INTO crm_email_logs (lead_id, to_email, subject, body, status, delivery_status, idempotency_key, attempt_count, scheduled_for)
+				VALUES ($1,$2::citext,$3,$4,'queued','queued',$5,1,now())
 				ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`,
 				r.leadID, a.email, subject, body, idempotencyKey).Scan(&logID)
 			if w.sender == nil {
 				_, _ = w.pool.Exec(ctx, `UPDATE crm_reminder_deliveries SET status='failed', error='provider_not_configured' WHERE id=$1`, deliveryID)
 				if logID != "" {
-					_, _ = w.pool.Exec(ctx, `UPDATE crm_email_logs SET status='failed', last_error='provider_not_configured' WHERE id=$1`, logID)
+					_, _ = w.pool.Exec(ctx, `UPDATE crm_email_logs SET status='failed', delivery_status='failed', last_error='provider_not_configured' WHERE id=$1`, logID)
 				}
 				continue
 			}
@@ -617,13 +791,13 @@ func (w *Worker) ProcessRemindersOnce(ctx context.Context) error {
 			if sendErr != nil {
 				_, _ = w.pool.Exec(ctx, `UPDATE crm_reminder_deliveries SET status='failed', error=$2 WHERE id=$1`, deliveryID, Truncate(sendErr.Error(), 500))
 				if logID != "" {
-					_, _ = w.pool.Exec(ctx, `UPDATE crm_email_logs SET status='failed', last_error=$2 WHERE id=$1`, logID, Truncate(sendErr.Error(), 500))
+					_, _ = w.pool.Exec(ctx, `UPDATE crm_email_logs SET status='failed', delivery_status='failed', last_error=$2 WHERE id=$1`, logID, Truncate(sendErr.Error(), 500))
 				}
 				continue
 			}
 			_, _ = w.pool.Exec(ctx, `UPDATE crm_reminder_deliveries SET status='sent', sent_at=now() WHERE id=$1`, deliveryID)
 			if logID != "" {
-				_, _ = w.pool.Exec(ctx, `UPDATE crm_email_logs SET status='sent', provider=$2, provider_message_id=$3, sent_at=now() WHERE id=$1`,
+				_, _ = w.pool.Exec(ctx, `UPDATE crm_email_logs SET status='sent', delivery_status='accepted', provider=$2, provider_message_id=$3, sent_at=now(), last_error=NULL WHERE id=$1`,
 					logID, w.sender.Channel(), providerID)
 			}
 		}
