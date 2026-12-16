@@ -67,10 +67,15 @@ semantic validation was performed without the tool.
 ## Worker liveness window notes
 
 Per-worker absent-series liveness alerts use `for` windows larger than the
-worker's ticker interval plus startup grace, because the 6-hour workers
-(`expiry`, `partner_commission`, `production_risk`, `retention`,
-`tenant_health`, `usage_meter`) do not run an initial cycle at process start.
-The default fast-worker threshold is 15 minutes; `machine_telemetry` (15m
-ticker) uses 35 minutes stale / 20m absent grace, `dunning` (1h ticker) uses
-75 minutes stale / 70m absent grace, and 6-hour workers use 7 hours stale /
-370m absent grace. Update these thresholds if any worker interval changes.
+worker's ticker interval plus startup grace. Five of the six-hour workers
+(`expiry`, `partner_commission`, `production_risk`, `tenant_health`,
+`usage_meter`) do not run an initial cycle at process start (`retention` does
+run `ProcessOnce` at startup, but the six-hour alert window is conservatively
+kept for it too). The default fast-worker threshold is 15 minutes stale / 10m
+absent grace; `machine_telemetry` (15m ticker) uses 35 minutes stale / 20m
+absent grace; `dunning` (1h ticker) uses 75 minutes stale / 70m absent grace;
+and 6-hour workers use 7 hours stale / 370m absent `for` window (absent-series
+alert effective after about 6h25m for non-startup workers). Update these
+thresholds if any worker interval changes. Inhibition currently matches only
+the same `alertname`; differently named stale rules for a worker are not
+suppressed by a liveness alert for the same worker.
