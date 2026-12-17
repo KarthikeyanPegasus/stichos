@@ -83,6 +83,7 @@ function planPrice(plan: LandingPlan) {
 
 const navLinks = [
   { href: "#modules", label: "Modules" },
+  { href: "#notifications", label: "Notifications" },
   { href: "#orders", label: "Orders" },
   { href: "#operations", label: "Production" },
   { href: "#storefront", label: "Storefront" },
@@ -206,7 +207,7 @@ const faqs = [
   },
   {
     q: "Which integrations are available?",
-    a: "Payment credentials for Razorpay, Stripe and PayPal; Google Calendar sync and a subscribeable iCal feed; webhook and WhatsApp notification channels; and an MCP endpoint with scoped API keys so an AI agent can read customers, orders, the dashboard and the catalogue. Each integration has a configuration screen and a connection test where applicable.",
+    a: "Payment credentials for Razorpay, Stripe and PayPal; Google Calendar sync and a subscribeable iCal feed; a notification center with branded email templates, staff inbox, customer updates, webhook and WhatsApp channels; and an MCP endpoint with scoped API keys so an AI agent can read customers, orders, the dashboard and the catalogue. Each integration has a configuration screen and a connection test where applicable.",
   },
   {
     q: "Can we let an AI agent read our data?",
@@ -718,9 +719,29 @@ export function Landing() {
           <div className="landing-integration-grid">
             <article><strong>Payments</strong><span>Razorpay</span><span>Stripe</span><span>PayPal</span><p>Test credentials, create a hosted payment link from an invoice and receive signed webhooks.</p></article>
             <article><strong>Calendar</strong><span>Google Calendar</span><span>iCal feed</span><p>Sync promised and delivery dates, or subscribe to a live calendar feed from Outlook or Apple Calendar.</p></article>
-            <article><strong>Notifications</strong><span>Webhook</span><span>WhatsApp Cloud</span><p>Resolve tenant credentials at delivery time, test the channel and keep notification events in one place.</p></article>
+            <article><strong>Notifications</strong><span>Email</span><span>In-app</span><span>Webhook</span><span>WhatsApp Cloud</span><p>Send branded order, invoice, payment and customer updates from one notification hub, with templates, delivery history and controlled approvals for copy changes.</p></article>
             <article><strong>Agents</strong><span>MCP server</span><span>Scoped API keys</span><p>Let an agent read customers, orders, products and the dashboard within scopes and an expiry you control.</p></article>
           </div>
+        </section>
+
+        <section className="landing-section landing-deep" id="notifications">
+          <div className="landing-section-head landing-section-head-wide">
+            <span className="landing-eyebrow">Notifications & templates</span>
+            <h2>Every update reaches the right people, in the right words.</h2>
+            <p>
+              Orders, invoices, payments, inventory, production, quality, dispatch, customer updates and CRM follow-ups
+              all run through one notification center. Staff see an in-app inbox; customers get clear emails for the
+              events you enable. Recipients can be chosen by role or by person, and customer notifications stay
+              separate from internal team alerts.
+            </p>
+          </div>
+          <div className="landing-integration-grid">
+            <article><strong>One notification center</strong><span>Staff inbox</span><span>Customer email</span><p>Configure which events notify your team and customers, choose channels and recipients, and review delivery history from one place.</p></article>
+            <article><strong>Branded email templates</strong><span>Rich HTML + text</span><span>Live preview</span><p>Use rich responsive templates with your organisation name, logo and footer, preview with real sample data, and send a test before going live.</p></article>
+            <article><strong>Controlled template changes</strong><span>Draft</span><span>Review</span><span>Publish</span><p>Business owners can tailor notification wording; changes are reviewed and approved before they replace the live template, so unreviewed copy never reaches customers.</p></article>
+            <article><strong>Reliable email delivery</strong><span>Queued</span><span>Retries</span><span>Suppression</span><p>Emails use your configured SMTP or email provider, with background delivery, retries on temporary failures, bounce and unsubscribe handling, and delivery logs.</p></article>
+          </div>
+          <p className="muted small">Notification template customization is available on eligible plans, and each organisation can customise only the events and templates enabled for it.</p>
         </section>
 
         <section className="landing-section landing-split" id="reports">
