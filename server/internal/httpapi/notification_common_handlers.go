@@ -75,17 +75,8 @@ func (a *API) notificationBranding(ctx context.Context, tenantID string) notific
 
 func (a *API) notificationStaticSenders() map[string]notify.Sender {
 	senders := map[string]notify.Sender{}
-	switch {
-	case a.cfg.MailjetEnabled():
-		mailjet := notify.NewMailjet(a.cfg.MailjetAPIKey, a.cfg.MailjetAPISecret,
-			a.cfg.MailjetFromEmail, a.cfg.MailjetFromName, a.cfg.MailjetSandbox)
-		if a.cfg.MailjetEndpoint != "" {
-			mailjet.Endpoint = a.cfg.MailjetEndpoint
-		}
-		senders["email"] = mailjet
-	case a.cfg.SMTPHost != "" && a.cfg.SMTPFrom != "":
-		senders["email"] = &notify.EmailSMTP{Host: a.cfg.SMTPHost, Port: a.cfg.SMTPPort,
-			User: a.cfg.SMTPUser, Pass: a.cfg.SMTPPass, From: a.cfg.SMTPFrom}
+	if emailSender := notify.EmailSenderFromConfig(a.cfg); emailSender != nil {
+		senders["email"] = emailSender
 	}
 	if a.cfg.SMSWebhookURL != "" {
 		senders["sms"] = notify.NewWebhook("sms", a.cfg.SMSWebhookURL, a.cfg.SMSToken)

@@ -6,13 +6,14 @@ type Notify = { setError: (value: string | null) => void; setNotice: (value: str
 type NotifyProps = { notify: Notify };
 
 type Section =
-  | "overview" | "events" | "templates" | "policies" | "provider"
+  | "overview" | "events" | "templates" | "template_changes" | "policies" | "provider"
   | "deliveries" | "organizations" | "analytics" | "audit";
 
 const NAV: { key: Section; label: string }[] = [
   { key: "overview", label: "Overview" },
   { key: "events", label: "Notification Events" },
   { key: "templates", label: "Email Templates" },
+  { key: "template_changes", label: "Template Approvals" },
   { key: "policies", label: "Global Policies" },
   { key: "provider", label: "Email Provider" },
   { key: "deliveries", label: "Delivery Logs" },
@@ -74,6 +75,7 @@ export function NotificationManagement() {
       {section === "overview" && <OverviewSection notify={notify} />}
       {section === "events" && <EventsSection notify={notify} />}
       {section === "templates" && <TemplatesSection notify={notify} />}
+      {section === "template_changes" && <TemplateApprovalsSection notify={notify} />}
       {section === "policies" && <PoliciesSection notify={notify} />}
       {section === "provider" && <ProviderSection notify={notify} />}
       {section === "deliveries" && <DeliveriesSection notify={notify} />}
@@ -469,6 +471,62 @@ function TemplatesSection({ notify }: NotifyProps) {
         {versions.length > 0 && <div className="notif-versions"><h4>Version history</h4><div className="notif-chip-row">{versions.map((v) => <span key={String(v.id)} className="badge badge-neutral">v{String(v.version)} - {dt(v.created_at as string)}</span>)}</div></div>}
       </section>
     </div>
+  );
+}
+
+function TemplateApprovalsSection({ notify }: NotifyProps) {
+  const [rows, setRows] = useState<NotificationAdminRecord[]>([]);
+  const [filter, setFilter] = useState("pending");
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  async function load() {
+    setLoading(true); notify.setError(null);
+    try {
+      const query = filter ? `status=${encodeURIComponent(filter)}` : "";
+      setRows((await notificationManagementApi.templateChanges(query)).data);
+    } catch (err) { notify.setError(errText(err, "Could not load template changes.")); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { void load(); }, [filter]);
+
+  async function review(id: string, approve: boolean) {
+    setBusy(id); notify.setError(null); notify.setNotice(null);
+    try {
+      const input = { review_note: notes[id] ?? "" };
+      if (approve) await notificationManagementApi.approveTemplateChange(id, input);
+      else await notificationManagementApi.rejectTemplateChange(id, input);
+      notify.setNotice(approve ? "Template change approved and applied to the organization." : "Template change rejected. The live template was not changed.");
+      await load();
+    } catch (err) { notify.setError(errText(err, approve ? "Could not approve template change." : "Could not reject template change.")); }
+    finally { setBusy(null); }
+  }
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div><h3>Organization template approvals</h3><p className="muted">Organization administrators submit template changes for Super Admin approval. Only approved changes update the live organization override.</p></div>
+        <label>Status<select value={filter} onChange={(e) => setFilter(e.target.value)}><option value="pending">Pending</option><option value="">All</option><option value="approved">Approved</option><option value="rejected">Rejected</option></select></label>
+      </div>
+      {loading && rows.length === 0 ? <p className="muted">Loading template changes...</p> : rows.length === 0 ? <p className="muted">No template changes found for this filter.</p> : (
+        <div className="table-wrap"><table>
+          <thead><tr><th>Organization</th><th>Event</th><th>Action</th><th>Content</th><th>Requested</th><th>Status</th><th>Review</th></tr></thead>
+          <tbody>{rows.map((row) => {
+            const id = String(row.id); const pending = String(row.status) === "pending";
+            return <tr key={id}>
+              <td><strong>{String(row.tenant_name ?? "")}</strong><div className="muted small mono">{String(row.tenant_id ?? "")}</div></td>
+              <td><strong>{String(row.event_name ?? row.event_key ?? "")}</strong><div className="muted small mono">{String(row.event_key ?? "")}</div></td>
+              <td>{humanize(String(row.action ?? ""))}</td>
+              <td>{String(row.action) === "reset" ? <span className="muted small">Reset to global template</span> : <div><strong>{String(row.subject ?? "")}</strong><div className="muted small">{[String(row.text_body ?? ""), String(row.html_body ?? "")].find((v) => v.trim().length > 0)?.slice(0, 140)}</div></div>}</td>
+              <td>{String(row.requested_by_name || "-")}<div className="muted small">{dt(row.requested_at as string)}</div></td>
+              <td><span className={`badge ${tone(String(row.status ?? ""))}`}>{humanize(String(row.status ?? ""))}</span>{row.review_note ? <div className="muted small">{String(row.review_note)}</div> : null}</td>
+              <td>{pending ? <div className="stack-xs"><input aria-label={`Review note for ${id}`} placeholder="Optional note" value={notes[id] ?? ""} onChange={(e) => setNotes({ ...notes, [id]: e.target.value })} /><div className="form-actions"><button className="btn btn-primary btn-sm" disabled={busy === id} onClick={() => void review(id, true)}>Approve</button><button className="btn btn-ghost btn-sm" disabled={busy === id} onClick={() => void review(id, false)}>Reject</button></div></div> : <span className="muted small">Reviewed {dt(row.reviewed_at as string)}{row.reviewed_by_name ? ` by ${String(row.reviewed_by_name)}` : ""}</span>}</td>
+            </tr>;
+          })}</tbody>
+        </table></div>
+      )}
+    </section>
   );
 }
 

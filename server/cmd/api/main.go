@@ -89,20 +89,14 @@ func main() {
 	}
 
 	senders := map[string]notify.Sender{}
-	switch {
-	case cfg.MailjetEnabled():
-		mailjet := notify.NewMailjet(cfg.MailjetAPIKey, cfg.MailjetAPISecret,
-			cfg.MailjetFromEmail, cfg.MailjetFromName, cfg.MailjetSandbox)
-		if cfg.MailjetEndpoint != "" {
-			mailjet.Endpoint = cfg.MailjetEndpoint
+	if emailSender := notify.EmailSenderFromConfig(cfg); emailSender != nil {
+		senders["email"] = emailSender
+		if cfg.SMTPHost != "" && cfg.SMTPFrom != "" {
+			slog.Info("smtp email delivery enabled", "host", cfg.SMTPHost, "from", cfg.SMTPFrom)
+		} else {
+			slog.Info("mailjet email delivery enabled", "from", cfg.MailjetFromEmail, "sandbox", cfg.MailjetSandbox)
 		}
-		senders["email"] = mailjet
-		slog.Info("mailjet email delivery enabled", "from", cfg.MailjetFromEmail, "sandbox", cfg.MailjetSandbox)
-	case cfg.SMTPHost != "" && cfg.SMTPFrom != "":
-		senders["email"] = &notify.EmailSMTP{Host: cfg.SMTPHost, Port: cfg.SMTPPort,
-			User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom}
-		slog.Info("smtp email delivery enabled", "host", cfg.SMTPHost, "from", cfg.SMTPFrom)
-	case cfg.MailjetAPIKey != "" || cfg.MailjetAPISecret != "" || cfg.MailjetFromEmail != "":
+	} else if cfg.MailjetAPIKey != "" || cfg.MailjetAPISecret != "" || cfg.MailjetFromEmail != "" {
 		slog.Warn("mailjet is partially configured; set MAILJET_API_KEY, MAILJET_API_SECRET and MAILJET_FROM_EMAIL")
 	}
 	if cfg.SMSWebhookURL != "" {

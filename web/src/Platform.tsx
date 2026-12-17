@@ -18,6 +18,7 @@ const incidentComponents = [
 
 const statuses = ["pending_setup", "trial", "active", "past_due", "suspended", "closed"];
 const enforcements = ["block", "warn", "overage"];
+const NOTIFICATION_TEMPLATE_FEATURE = "notifications.template_customization";
 
 export function Platform({ me }: Props) {
   const [tab, setTab] = useState<Tab>("overview");
@@ -43,13 +44,13 @@ export function Platform({ me }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [planForm, setPlanForm] = useState({ code: "", name: "", price: "999", trial_days: "14", billing_interval: "monthly", tax_rate: "18", hsn_sac: "998314", users: "", locations: "" });
+  const [planForm, setPlanForm] = useState({ code: "", name: "", price: "999", trial_days: "14", billing_interval: "monthly", tax_rate: "18", hsn_sac: "998314", users: "", locations: "", notification_templates: true });
   const [couponForm, setCouponForm] = useState({
     plan_code: "", code: "", description: "", discount_type: "percent", discount_value: "10",
     max_redemptions: "", starts_at: "", ends_at: "",
   });
   const [editing, setEditing] = useState<PlatformPlan | null>(null);
-  const [editForm, setEditForm] = useState({ name: "", description: "", price: "", trial_days: "14", billing_interval: "monthly", status: "active", tax_rate: "18", hsn_sac: "998314", users: "", locations: "", enforcement: "block" });
+  const [editForm, setEditForm] = useState({ name: "", description: "", price: "", trial_days: "14", billing_interval: "monthly", status: "active", tax_rate: "18", hsn_sac: "998314", users: "", locations: "", enforcement: "block", notification_templates: true });
 
   useEffect(() => { void load(); }, []);
 
@@ -213,7 +214,8 @@ export function Platform({ me }: Props) {
       await platformApi.createPlan({ code: planForm.code, name: planForm.name, price: planForm.price, trial_days: Number(planForm.trial_days) || 0, billing_interval: planForm.billing_interval, tax_rate: planForm.tax_rate, hsn_sac: planForm.hsn_sac });
       await setPlanLimit(planForm.code, "users", planForm.users);
       await setPlanLimit(planForm.code, "locations", planForm.locations);
-      setPlanForm({ code: "", name: "", price: "999", trial_days: "14", billing_interval: "monthly", tax_rate: "18", hsn_sac: "998314", users: "", locations: "" });
+      await platformApi.setEntitlement(planForm.code, NOTIFICATION_TEMPLATE_FEATURE, { limit_value: null, enabled: planForm.notification_templates, enforcement: "block" });
+      setPlanForm({ code: "", name: "", price: "999", trial_days: "14", billing_interval: "monthly", tax_rate: "18", hsn_sac: "998314", users: "", locations: "", notification_templates: true });
       setPlans((await platformApi.plans()).data); setNotice("Plan created."); await load();
     } catch (err) { setError(err instanceof ApiError ? err.details?.[0]?.message ?? err.message : "Could not create plan."); }
   }
@@ -229,6 +231,7 @@ export function Platform({ me }: Props) {
   function openPlanEditor(plan: PlatformPlan) {
     const users = plan.entitlements.find((ent) => ent.feature_key === "users");
     const locations = plan.entitlements.find((ent) => ent.feature_key === "locations");
+    const notificationTemplates = plan.entitlements.find((ent) => ent.feature_key === NOTIFICATION_TEMPLATE_FEATURE);
     setEditing(plan);
     setEditForm({
       name: plan.name,
@@ -242,6 +245,7 @@ export function Platform({ me }: Props) {
       users: users?.limit_value != null ? String(users.limit_value) : "",
       locations: locations?.limit_value != null ? String(locations.limit_value) : "",
       enforcement: users?.enforcement || locations?.enforcement || "block",
+      notification_templates: notificationTemplates ? notificationTemplates.enabled : true,
     });
   }
 
@@ -263,6 +267,9 @@ export function Platform({ me }: Props) {
           enforcement: editForm.enforcement,
         });
       }
+      await platformApi.setEntitlement(editing.code, NOTIFICATION_TEMPLATE_FEATURE, {
+        limit_value: null, enabled: editForm.notification_templates, enforcement: "block",
+      });
       setPlans((await platformApi.plans()).data);
       setEditing(null);
       setNotice(`${editForm.name} updated.`);
@@ -680,6 +687,7 @@ export function Platform({ me }: Props) {
                       <li><span>Locations</span><strong>{locations?.limit_value ?? "Unlimited"}</strong></li>
                       <li><span>Plan trial (reference)</span><strong>{plan.trial_days} days</strong></li>
                       <li><span>Active coupons</span><strong>{coupons.filter((coupon) => coupon.status === "active" && (!coupon.plan_id || coupon.plan_code === plan.code)).length}</strong></li>
+                      <li><span>Notification template editing</span><strong>{plan.entitlements.find((ent) => ent.feature_key === NOTIFICATION_TEMPLATE_FEATURE)?.enabled === false ? "Disabled" : "Enabled"}</strong></li>
                       <li><span>Enforcement</span><strong>{humanize(users?.enforcement || "block")}</strong></li>
                     </ul>
                     <div className="row-actions">
@@ -751,6 +759,7 @@ export function Platform({ me }: Props) {
                     <label>Locations limit<input inputMode="numeric" value={editForm.locations} onChange={(e) => setEditForm({ ...editForm, locations: e.target.value })} placeholder="Unlimited" /></label>
                   </div>
                   <label>Limit enforcement<select value={editForm.enforcement} onChange={(e) => setEditForm({ ...editForm, enforcement: e.target.value })}>{enforcements.map((mode) => <option key={mode} value={mode}>{humanize(mode)}</option>)}</select></label>
+                  <label className="checkbox"><input type="checkbox" checked={editForm.notification_templates} onChange={(e) => setEditForm({ ...editForm, notification_templates: e.target.checked })} /> Allow organizations on this plan to request notification template changes</label>
                   <p className="muted small">Changes apply to new and existing subscriptions on this plan.</p>
                   <div className="form-actions">
                     <button className="btn btn-primary" type="submit">Save plan</button>
@@ -773,6 +782,7 @@ export function Platform({ me }: Props) {
               <label>Reference trial days<input inputMode="numeric" value={planForm.trial_days} onChange={(e) => setPlanForm({ ...planForm, trial_days: e.target.value })} /></label>
               <label>Users<input inputMode="numeric" value={planForm.users} onChange={(e) => setPlanForm({ ...planForm, users: e.target.value })} placeholder="∞" /></label>
               <label>Locations<input inputMode="numeric" value={planForm.locations} onChange={(e) => setPlanForm({ ...planForm, locations: e.target.value })} placeholder="∞" /></label>
+                            <label className="checkbox"><input type="checkbox" checked={planForm.notification_templates} onChange={(e) => setPlanForm({ ...planForm, notification_templates: e.target.checked })} /> Template editing</label>
               <button className="btn btn-primary" type="submit">Create plan</button>
             </form>
           </section>

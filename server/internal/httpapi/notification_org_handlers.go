@@ -98,10 +98,25 @@ func (a *API) handleGetOrganizationNotificationSettings(w http.ResponseWriter, r
 	orgTemplates, _ := queryMaps(ctx, a.pool, `
 		SELECT event_key, subject, html_body, text_body, updated_at
 		FROM organization_notification_templates WHERE tenant_id=$1`, tenantID)
+	templateChanges, _ := queryMaps(ctx, a.pool, `
+		SELECT c.id::text AS id, c.event_key, c.action, c.subject, c.html_body, c.text_body, c.status,
+		       c.requested_by::text AS requested_by, c.requested_at, c.reviewed_by::text AS reviewed_by,
+		       c.reviewed_at, COALESCE(c.review_note, '') AS review_note, c.applied_at
+		FROM organization_notification_template_changes c
+		WHERE c.tenant_id=$1 ORDER BY c.requested_at DESC LIMIT 100`, tenantID)
+	templateEditingAllowed, planCode, err := a.notificationTemplateEditingAllowed(ctx, tenantID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
 	branding := a.notificationBranding(ctx, tenantID)
 	writeData(w, http.StatusOK, map[string]any{
 		"events": events, "roles": roles, "members": members, "templates": templates,
-		"organization_templates": orgTemplates, "branding": branding,
+		"organization_templates": orgTemplates, "template_changes": templateChanges,
+		"template_editing_allowed":   templateEditingAllowed,
+		"template_editing_plan_code": planCode,
+		"template_editing_feature":   notificationTemplateCustomizationFeature,
+		"branding":                   branding,
 	}, nil)
 }
 
@@ -409,6 +424,16 @@ func (a *API) handleUpdateOrganizationNotificationTemplate(w http.ResponseWriter
 	key := r.PathValue("key")
 	ctx := r.Context()
 	tenantID := p.ActiveTenant.ID
+	allowed, planCode, err := a.notificationTemplateEditingAllowed(ctx, tenantID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if !allowed {
+		writeError(w, r, http.StatusForbidden, "PLAN_FEATURE_DISABLED",
+			"Notification template editing is not enabled on the current plan"+planCodeSuffix(planCode)+". Contact Super Admin to enable it for this plan.")
+		return
+	}
 	def, err := notifications.LoadEvent(ctx, a.pool, key)
 	if err != nil {
 		a.fail(w, r, err)
@@ -455,20 +480,19 @@ func (a *API) handleUpdateOrganizationNotificationTemplate(w http.ResponseWriter
 	if before == nil {
 		before = map[string]any{}
 	}
-	_, err = a.pool.Exec(ctx, `
-		INSERT INTO organization_notification_templates (tenant_id, event_key, subject, html_body, text_body, updated_by, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,now())
-		ON CONFLICT (tenant_id, event_key) DO UPDATE SET subject=EXCLUDED.subject, html_body=EXCLUDED.html_body,
-			text_body=EXCLUDED.text_body, updated_by=EXCLUDED.updated_by, updated_at=now()`,
-		tenantID, key, in.Subject, in.HTMLBody, in.TextBody, p.User.ID)
+	changeID, err := a.submitNotificationTemplateChange(ctx, tenantID, p.User.ID, key, "update", in.Subject, in.HTMLBody, in.TextBody)
 	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
-	a.recordTenantNotificationAudit(r, p, "notification.organization_template_updated", "organization_notification_template", key,
-		map[string]any{"subject": before["subject"], "has_override": len(before) > 0}, map[string]any{"subject": in.Subject, "has_override": true})
-	writeData(w, http.StatusOK, map[string]any{"event_key": key, "subject": in.Subject, "html_body": in.HTMLBody, "text_body": in.TextBody,
-		"variables": notifications.TemplateVariables(in.Subject + "\n" + in.HTMLBody + "\n" + in.TextBody)}, nil)
+	a.recordTenantNotificationAudit(r, p, "notification.organization_template_change_requested", "organization_notification_template_change", changeID,
+		map[string]any{"event_key": key, "subject": before["subject"], "has_override": len(before) > 0},
+		map[string]any{"event_key": key, "action": "update", "status": "pending", "subject": in.Subject, "has_override": len(before) > 0})
+	writeData(w, http.StatusOK, map[string]any{
+		"event_key": key, "status": "pending_approval", "change_id": changeID,
+		"action": "update", "subject": in.Subject, "html_body": in.HTMLBody, "text_body": in.TextBody,
+		"variables": notifications.TemplateVariables(in.Subject + "\n" + in.HTMLBody + "\n" + in.TextBody),
+	}, nil)
 }
 
 func (a *API) handleDeleteOrganizationNotificationTemplate(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -478,6 +502,16 @@ func (a *API) handleDeleteOrganizationNotificationTemplate(w http.ResponseWriter
 	key := r.PathValue("key")
 	ctx := r.Context()
 	tenantID := p.ActiveTenant.ID
+	allowed, planCode, err := a.notificationTemplateEditingAllowed(ctx, tenantID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if !allowed {
+		writeError(w, r, http.StatusForbidden, "PLAN_FEATURE_DISABLED",
+			"Notification template editing is not enabled on the current plan"+planCodeSuffix(planCode)+". Contact Super Admin to enable it for this plan.")
+		return
+	}
 	def, err := notifications.LoadEvent(ctx, a.pool, key)
 	if err != nil {
 		a.fail(w, r, err)
@@ -487,16 +521,26 @@ func (a *API) handleDeleteOrganizationNotificationTemplate(w http.ResponseWriter
 		a.fail(w, r, errNotFound)
 		return
 	}
-	tag, err := a.pool.Exec(ctx, `DELETE FROM organization_notification_templates WHERE tenant_id=$1 AND event_key=$2`, tenantID, key)
+	live, _ := queryOneMap(ctx, a.pool, `
+		SELECT subject FROM organization_notification_templates WHERE tenant_id=$1 AND event_key=$2`, tenantID, key)
+	changeID, err := a.submitNotificationTemplateChange(ctx, tenantID, p.User.ID, key, "reset", "", "", "")
 	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
-	if tag.RowsAffected() > 0 {
-		a.recordTenantNotificationAudit(r, p, "notification.organization_template_reset", "organization_notification_template", key,
-			map[string]any{"has_override": true}, map[string]any{"has_override": false})
+	a.recordTenantNotificationAudit(r, p, "notification.organization_template_change_requested", "organization_notification_template_change", changeID,
+		map[string]any{"event_key": key, "subject": live["subject"], "has_override": live != nil},
+		map[string]any{"event_key": key, "action": "reset", "status": "pending", "has_override": false})
+	writeData(w, http.StatusOK, map[string]any{
+		"event_key": key, "status": "pending_approval", "change_id": changeID, "action": "reset",
+	}, nil)
+}
+
+func planCodeSuffix(planCode string) string {
+	if strings.TrimSpace(planCode) == "" {
+		return ""
 	}
-	writeData(w, http.StatusOK, map[string]any{"event_key": key, "status": "reset"}, nil)
+	return " (" + strings.TrimSpace(planCode) + ")"
 }
 
 func (a *API) handlePreviewOrganizationNotification(w http.ResponseWriter, r *http.Request, p identity.Principal) {
@@ -564,11 +608,19 @@ func (a *API) handlePreviewOrganizationNotification(w http.ResponseWriter, r *ht
 		a.fail(w, r, invalid("template", "INVALID", err.Error()))
 		return
 	}
+	templateEditingAllowed, planCode, err := a.notificationTemplateEditingAllowed(ctx, tenantID)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
 	writeData(w, http.StatusOK, map[string]any{
 		"subject": subject, "html": htmlBody, "text": textBody,
 		"variables":          notifications.TemplateVariables(tpl.Subject + "\n" + tpl.HTMLBody + "\n" + tpl.TextBody),
 		"template_protected": tpl.IsProtected, "template_customizable": tpl.Customizable,
-		"event_key": key, "template_key": tpl.Key,
+		"template_editing_allowed":   templateEditingAllowed,
+		"template_editing_plan_code": planCode,
+		"template_editing_feature":   notificationTemplateCustomizationFeature,
+		"event_key":                  key, "template_key": tpl.Key,
 		"template_subject": tpl.Subject, "template_html_body": tpl.HTMLBody, "template_text_body": tpl.TextBody,
 	}, nil)
 }

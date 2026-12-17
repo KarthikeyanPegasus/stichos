@@ -3473,6 +3473,11 @@ export const notificationManagementApi = {
   testTemplate: (id: string, input: NotificationAdminRecord) =>
     request<NotificationAdminRecord>(`/api/v1/platform/notifications/templates/${id}/test`, { method: "POST", body: JSON.stringify(input) }),
   templateVersions: (id: string) => listRequest<NotificationAdminRecord>(`/api/v1/platform/notifications/templates/${id}/versions`),
+  templateChanges: (query = "") => listRequest<NotificationAdminRecord>(`/api/v1/platform/notifications/template-changes${query ? `?${query}` : ""}`),
+  approveTemplateChange: (id: string, input: NotificationAdminRecord = {}) =>
+    request<NotificationAdminRecord>(`/api/v1/platform/notifications/template-changes/${id}/approve`, { method: "POST", body: JSON.stringify(input) }),
+  rejectTemplateChange: (id: string, input: NotificationAdminRecord = {}) =>
+    request<NotificationAdminRecord>(`/api/v1/platform/notifications/template-changes/${id}/reject`, { method: "POST", body: JSON.stringify(input) }),
   settings: () => request<NotificationAdminRecord>("/api/v1/platform/notifications/settings"),
   saveSettings: (input: NotificationAdminRecord) =>
     request<NotificationAdminRecord>("/api/v1/platform/notifications/settings", { method: "PUT", body: JSON.stringify(input) }),

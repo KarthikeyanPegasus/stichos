@@ -20,17 +20,7 @@ import (
 )
 
 func emailSenderFromConfig(cfg config.Config) notify.Sender {
-	switch {
-	case cfg.MailjetEnabled():
-		m := notify.NewMailjet(cfg.MailjetAPIKey, cfg.MailjetAPISecret, cfg.MailjetFromEmail, cfg.MailjetFromName, cfg.MailjetSandbox)
-		if cfg.MailjetEndpoint != "" {
-			m.Endpoint = cfg.MailjetEndpoint
-		}
-		return m
-	case cfg.SMTPHost != "" && cfg.SMTPFrom != "":
-		return &notify.EmailSMTP{Host: cfg.SMTPHost, Port: cfg.SMTPPort, User: cfg.SMTPUser, Pass: cfg.SMTPPass, From: cfg.SMTPFrom}
-	}
-	return nil
+	return notify.EmailSenderFromConfig(cfg)
 }
 
 func (a *API) handleCRMListEmailTemplates(w http.ResponseWriter, r *http.Request, p identity.Principal) {

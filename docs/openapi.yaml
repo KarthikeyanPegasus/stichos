@@ -10061,6 +10061,27 @@ paths:
       responses:
         '200':
           description: Successful response
+  "/platform/notifications/template-changes":
+    get:
+      summary: List organization notification template changes awaiting or after Super Admin review
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/template-changes/{id}/approve":
+    post:
+      summary: Approve an organization notification template change and apply the override
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
+  "/platform/notifications/template-changes/{id}/reject":
+    post:
+      summary: Reject an organization notification template change
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Successful response
   "/platform/notifications/settings":
     get:
       summary: Get global notification provider, branding and delivery settings

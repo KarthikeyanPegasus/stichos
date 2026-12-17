@@ -324,6 +324,9 @@ function TemplatePreview({ data, canEdit, notify, reload }: { data: Notification
   const [loadingPreview, setLoadingPreview] = useState(false);
 
   const selectedEvent = events.find((event) => event.key === eventKey) ?? null;
+  const editingAllowedByPlan = data.template_editing_allowed !== false;
+  const templateChanges = (data.template_changes ?? []) as NotificationAdminRecord[];
+  const pendingChange = templateChanges.find((change) => String(change.event_key) === eventKey && String(change.status) === "pending") ?? null;
 
   async function loadPreview(key: string, overrides: NotificationAdminRecord = {}) {
     if (!key) return;
@@ -338,9 +341,20 @@ function TemplatePreview({ data, canEdit, notify, reload }: { data: Notification
     finally { setLoadingPreview(false); }
   }
 
-  useEffect(() => { if (eventKey) void loadPreview(eventKey); }, [eventKey]);
+  useEffect(() => {
+    if (!eventKey) return;
+    const pending = templateChanges.find((change) => String(change.event_key) === eventKey && String(change.status) === "pending");
+    if (pending && String(pending.action) === "update") {
+      const draft = { subject: String(pending.subject ?? ""), html_body: String(pending.html_body ?? ""), text_body: String(pending.text_body ?? "") };
+      setSubject(draft.subject); setHtmlBody(draft.html_body); setTextBody(draft.text_body);
+      void loadPreview(eventKey, draft);
+    } else {
+      void loadPreview(eventKey);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eventKey, pendingChange?.id, pendingChange?.requested_at]);
 
-  const customizable = Boolean(canEdit && selectedEvent && selectedEvent.org_customizable !== false && preview && !preview.template_protected && preview.template_customizable);
+  const customizable = Boolean(editingAllowedByPlan && canEdit && selectedEvent && selectedEvent.org_customizable !== false && preview && !preview.template_protected && preview.template_customizable);
 
   async function applyPreview(event: FormEvent) {
     event.preventDefault();
@@ -350,7 +364,7 @@ function TemplatePreview({ data, canEdit, notify, reload }: { data: Notification
     setBusy(true); notify.setError(null); notify.setNotice(null);
     try {
       await organizationNotificationApi.updateTemplate(eventKey, { subject, html_body: htmlBody, text_body: textBody });
-      notify.setNotice("Organization template customization saved. Protected layout and branding remain enforced.");
+      notify.setNotice("Template change submitted for Super Admin approval. It will reflect after approval.");
       await reload(); await loadPreview(eventKey);
     } catch (err) { notify.setError(errText(err, "Could not save template customization.")); }
     finally { setBusy(false); }
@@ -359,7 +373,7 @@ function TemplatePreview({ data, canEdit, notify, reload }: { data: Notification
     setBusy(true); notify.setError(null); notify.setNotice(null);
     try {
       await organizationNotificationApi.resetTemplate(eventKey);
-      notify.setNotice("Organization template customization reset to the global template.");
+      notify.setNotice("Template reset submitted for Super Admin approval. It will reflect after approval.");
       await reload(); await loadPreview(eventKey);
     } catch (err) { notify.setError(errText(err, "Could not reset template customization.")); }
     finally { setBusy(false); }
@@ -371,7 +385,8 @@ function TemplatePreview({ data, canEdit, notify, reload }: { data: Notification
         <div className="card-head"><div><h3>Email template preview</h3><p className="muted">Preview uses your organization name and logo with representative business data.</p></div></div>
         <label>Notification event<select value={eventKey} onChange={(e) => setEventKey(e.target.value)}>{events.map((event) => <option key={String(event.key)} value={String(event.key)}>{String(event.name)} ({String(event.key)})</option>)}</select></label>
         {loadingPreview ? <p className="muted">Rendering preview...</p> : preview && <>
-          <div className="notif-chip-row"><span className="badge badge-neutral">Template: {String(preview.template_key ?? "")}</span>{preview.template_protected && <span className="badge badge-warning">Protected template</span>}{!preview.template_customizable && <span className="badge badge-neutral">Not customizable</span>}</div>
+          <div className="notif-chip-row"><span className="badge badge-neutral">Template: {String(preview.template_key ?? "")}</span>{preview.template_protected && <span className="badge badge-warning">Protected template</span>}{!preview.template_customizable && <span className="badge badge-neutral">Not customizable</span>}{pendingChange && <span className="badge badge-warning">Pending Super Admin approval ({String(pendingChange.action === "reset" ? "reset to global" : "update")})</span>}{!editingAllowedByPlan && <span className="badge badge-neutral">Plan does not include template editing</span>}</div>
+          {!editingAllowedByPlan && <p className="muted small">Notification template editing is not enabled on your current plan. Contact Super Admin to enable it for this plan.</p>}
           {customizable ? (
             <form className="stack" onSubmit={applyPreview}>
               <label>Subject<input value={subject} onChange={(e) => setSubject(e.target.value)} required /></label>
