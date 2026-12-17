@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 !.env.validation.example
+!docker/validation/Dockerfile.test
 server/.env
 server/.env.*
 !server/.env.example
