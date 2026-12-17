@@ -107,10 +107,11 @@ func (a *API) handleSubscriptionCheckout(w http.ResponseWriter, r *http.Request,
 			return err
 		}
 		if status != checkoutStatusPending {
+			reconOrderID, reconKey := compensationReconciliationIdentity(checkoutID, result.ProviderOrderID)
 			_, _, recErr := a.recordPaymentReconciliationTx(r.Context(), tx, p.ActiveTenant.ID, checkoutID, "",
-				"provider_order_created_checkout_not_pending", provider, result.ProviderOrderID, "",
-				amountRaw, cur, map[string]any{"checkout_status": status, "provider": provider, "provider_order_id": result.ProviderOrderID},
-				"checkout:"+checkoutID+":unbound_order:"+result.ProviderOrderID)
+				"provider_order_created_checkout_not_pending", provider, reconOrderID, "",
+				amountRaw, cur, map[string]any{"checkout_status": status, "provider": provider, "provider_order_id": reconOrderID},
+				reconKey)
 			if recErr != nil {
 				return recErr
 			}

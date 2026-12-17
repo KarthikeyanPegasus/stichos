@@ -78,6 +78,18 @@ func jsonMapString(value map[string]any) string {
 	return string(raw)
 }
 
+// compensationReconciliationIdentity returns the stable identity for a
+// provider-order compensation reconciliation: one record per checkout/order
+// pair. A missing provider order still has a single checkout-scoped identity,
+// independent of the compensation reason or checkout state at retry time.
+func compensationReconciliationIdentity(checkoutID, providerOrderID string) (orderID, idempotencyKey string) {
+	orderID = strings.TrimSpace(providerOrderID)
+	if orderID == "" {
+		return "", "checkout:" + checkoutID + ":unbound_order"
+	}
+	return orderID, "checkout:" + checkoutID + ":unbound_order:" + orderID
+}
+
 // releaseCheckoutCouponReservationTx releases the reserved quota for a pending
 // coupon application attached to a checkout. It is idempotent: only an
 // 'applied' redemption is transitioned and decremented. Completed payments are
@@ -198,6 +210,29 @@ func (a *API) recordPaymentReconciliationTx(ctx context.Context, tx pgx.Tx, tena
 		}
 	}
 	return reconID, created, nil
+}
+
+// recordCompensationReconciliationTx records a provider-order compensation
+// reconciliation with a stable checkout/order identity. It also reuses legacy
+// pre-fix empty-order rows keyed by checkout/reason so an upgrade cannot create
+// a second open reconciliation for the same checkout with unknown order ID.
+func (a *API) recordCompensationReconciliationTx(ctx context.Context, tx pgx.Tx, tenantID, checkoutID, provider, orderID, reason, idempotencyKey, amountRaw, currency string, details map[string]any) (string, bool, error) {
+	if strings.TrimSpace(orderID) == "" {
+		var existingID string
+		err := tx.QueryRow(ctx, `
+			SELECT id::text FROM payment_reconciliations
+			WHERE subscription_checkout_id=$1 AND provider_order_id IS NULL
+			  AND idempotency_key LIKE $2
+			ORDER BY created_at, id LIMIT 1 FOR UPDATE`,
+			checkoutID, "checkout:"+checkoutID+":provider_unresolved:%").Scan(&existingID)
+		if err == nil {
+			return existingID, false, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return "", false, err
+		}
+	}
+	return a.recordPaymentReconciliationTx(ctx, tx, tenantID, checkoutID, "", reason, provider, orderID, "", amountRaw, currency, details, idempotencyKey)
 }
 
 // supersedeOtherPendingCheckoutsTx closes any other pending checkout for the
@@ -829,8 +864,7 @@ func (a *API) compensatePendingCheckout(ctx context.Context, tenantID, checkoutI
 			// reference in a committed reconciliation without mutating the
 			// current checkout/attempt/reservation state.
 			reconReason := "provider_order_unresolved"
-			idempotencyKey := "checkout:" + checkoutID + ":provider_unresolved:" + reason
-			reconOrderID := providerOrderID
+			reconOrderID, idempotencyKey := compensationReconciliationIdentity(checkoutID, providerOrderID)
 			reconDetails := map[string]any{
 				"provider_order_creation_outcome_unknown": true,
 				"provider_receipt_checkout_id":            checkoutID,
@@ -841,14 +875,19 @@ func (a *API) compensatePendingCheckout(ctx context.Context, tenantID, checkoutI
 			for k, v := range details {
 				reconDetails[k] = v
 			}
-			if strings.TrimSpace(reconOrderID) != "" {
+			if reconOrderID != "" {
 				reconReason = "provider_order_created_checkout_not_pending"
-				idempotencyKey = "checkout:" + checkoutID + ":unbound_order:" + reconOrderID
 				reconDetails["provider_order_id"] = reconOrderID
 			}
-			if _, _, err := a.recordPaymentReconciliationTx(ctx, tx, tenantID, checkoutID, "", reconReason,
-				provider, reconOrderID, "", amountRaw, currency, reconDetails, idempotencyKey); err != nil {
+			reconID, created, err := a.recordCompensationReconciliationTx(ctx, tx, tenantID, checkoutID,
+				provider, reconOrderID, reconReason, idempotencyKey, amountRaw, currency, reconDetails)
+			if err != nil {
 				return err
+			}
+			if !created {
+				// The durable reconciliation identity already exists; repeated
+				// compensation must not append duplicate audit events.
+				return nil
 			}
 			tenant := tenantID
 			entityID := checkoutID
@@ -857,8 +896,8 @@ func (a *API) compensatePendingCheckout(ctx context.Context, tenantID, checkoutI
 				EntityType: "subscription_checkout", EntityID: &entityID,
 				After: map[string]any{
 					"status": status, "reason": reason, "provider": provider,
-					"provider_order_id": reconOrderID, "details": reconDetails,
-					"checkout_state_preserved": true,
+					"provider_order_id": reconOrderID, "reconciliation_id": reconID,
+					"details": reconDetails, "checkout_state_preserved": true,
 				},
 				Reason: reason, CorrelationID: correlationID(ctx),
 			})
@@ -883,6 +922,7 @@ func (a *API) compensatePendingCheckout(ctx context.Context, tenantID, checkoutI
 			reason, map[string]any{"provider": provider}); err != nil {
 			return err
 		}
+		reconciliationID := ""
 		if enqueueReconciliation {
 			reconDetails := map[string]any{
 				"provider_order_creation_outcome_unknown": true,
@@ -892,14 +932,18 @@ func (a *API) compensatePendingCheckout(ctx context.Context, tenantID, checkoutI
 			for k, v := range details {
 				reconDetails[k] = v
 			}
-			reconID, _, err := a.recordPaymentReconciliationTx(ctx, tx, tenantID, checkoutID, "", "provider_order_unresolved",
-				provider, providerOrderID, "", amountRaw, currency, reconDetails,
-				"checkout:"+checkoutID+":provider_unresolved:"+reason)
+			reconOrderID, reconcileKey := compensationReconciliationIdentity(checkoutID, providerOrderID)
+			if reconOrderID != "" {
+				reconDetails["provider_order_id"] = reconOrderID
+			}
+			reconID, _, err := a.recordCompensationReconciliationTx(ctx, tx, tenantID, checkoutID,
+				provider, reconOrderID, "provider_order_unresolved", reconcileKey, amountRaw, currency, reconDetails)
 			if err != nil {
 				return err
 			}
+			reconciliationID = reconID
 			detailsCopy := reconDetails
-			detailsCopy["reconciliation_id"] = reconID
+			detailsCopy["reconciliation_id"] = reconciliationID
 			details = detailsCopy
 		}
 		tenant := tenantID
@@ -909,7 +953,8 @@ func (a *API) compensatePendingCheckout(ctx context.Context, tenantID, checkoutI
 			EntityType: "subscription_checkout", EntityID: &entityID,
 			After: map[string]any{
 				"status": newStatus, "reason": reason, "provider": provider,
-				"provider_order_id": providerOrderID, "details": details,
+				"provider_order_id": strings.TrimSpace(providerOrderID), "reconciliation_id": reconciliationID,
+				"details": details,
 			},
 			Reason: reason, CorrelationID: correlationID(ctx),
 		}); err != nil {

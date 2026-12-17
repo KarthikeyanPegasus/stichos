@@ -113,10 +113,11 @@ func (a *API) handleCreateRazorpaySubscriptionOrder(w http.ResponseWriter, r *ht
 			return err
 		}
 		if status != checkoutStatusPending {
+			reconOrderID, reconKey := compensationReconciliationIdentity(pricing.ID, result.ID)
 			_, _, recErr := a.recordPaymentReconciliationTx(r.Context(), tx, p.ActiveTenant.ID, pricing.ID, "",
-				"provider_order_created_checkout_not_pending", "razorpay", result.ID, "",
-				amountRaw, cur, map[string]any{"checkout_status": status, "provider": "razorpay", "provider_order_id": result.ID},
-				"checkout:"+pricing.ID+":unbound_order:"+result.ID)
+				"provider_order_created_checkout_not_pending", "razorpay", reconOrderID, "",
+				amountRaw, cur, map[string]any{"checkout_status": status, "provider": "razorpay", "provider_order_id": reconOrderID},
+				reconKey)
 			if recErr != nil {
 				return recErr
 			}
