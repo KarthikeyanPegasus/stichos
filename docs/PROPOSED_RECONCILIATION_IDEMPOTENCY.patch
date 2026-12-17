@@ -1,0 +1,52 @@
+--- a/server/internal/httpapi/subscription_lifecycle_remediation.go
++++ b/server/internal/httpapi/subscription_lifecycle_remediation.go
+@@ -846,9 +846,13 @@
+ 				idempotencyKey = "checkout:" + checkoutID + ":unbound_order:" + reconOrderID
+ 				reconDetails["provider_order_id"] = reconOrderID
+ 			}
+-			if _, _, err := a.recordPaymentReconciliationTx(ctx, tx, tenantID, checkoutID, "", reconReason,
+-				provider, reconOrderID, "", amountRaw, currency, reconDetails, idempotencyKey); err != nil {
+-				return err
++			reconID, created, err := a.recordPaymentReconciliationTx(ctx, tx, tenantID, checkoutID, "", reconReason,
++				provider, reconOrderID, "", amountRaw, currency, reconDetails, idempotencyKey)
++			if err != nil {
++				return err
++			}
++			if !created {
++				return nil
+ 			}
+ 			tenant := tenantID
+ 			entityID := checkoutID
+@@ -857,8 +861,8 @@
+ 				EntityType: "subscription_checkout", EntityID: &entityID,
+ 				After: map[string]any{
+ 					"status": status, "reason": reason, "provider": provider,
+-					"provider_order_id": reconOrderID, "details": reconDetails,
+-					"checkout_state_preserved": true,
++					"provider_order_id": reconOrderID, "reconciliation_id": reconID,
++					"details": reconDetails, "checkout_state_preserved": true,
+ 				},
+ 				Reason: reason, CorrelationID: correlationID(ctx),
+ 			})
+@@ -892,11 +896,18 @@
+ 			for k, v := range details {
+ 				reconDetails[k] = v
+ 			}
+-			reconID, _, err := a.recordPaymentReconciliationTx(ctx, tx, tenantID, checkoutID, "", "provider_order_unresolved",
+-				provider, providerOrderID, "", amountRaw, currency, reconDetails,
+-				"checkout:"+checkoutID+":provider_unresolved:"+reason)
++			reconcileOrderID := strings.TrimSpace(providerOrderID)
++			reconcileKey := "checkout:" + checkoutID + ":provider_unresolved:" + reason
++			if reconcileOrderID != "" {
++				reconcileKey = "checkout:" + checkoutID + ":unbound_order:" + reconcileOrderID
++			}
++			reconID, created, err := a.recordPaymentReconciliationTx(ctx, tx, tenantID, checkoutID, "", "provider_order_unresolved",
++				provider, providerOrderID, "", amountRaw, currency, reconDetails, reconcileKey)
+ 			if err != nil {
+ 				return err
++			}
++			if !created {
++				return nil
+ 			}
+ 			detailsCopy := reconDetails
+ 			detailsCopy["reconciliation_id"] = reconID
