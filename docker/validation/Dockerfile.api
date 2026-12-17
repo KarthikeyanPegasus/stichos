@@ -1,0 +1,22 @@
+# Local validation API image. Mirrors server/Dockerfile (same Go build and
+# command) but uses an Alpine runtime with wget so Compose health checks can
+# probe /health/ready. Not intended to replace the production distroless image.
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+COPY server .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api
+
+FROM alpine:3.20
+RUN apk add --no-cache ca-certificates tzdata wget \
+    && addgroup -S sewio -g 10001 \
+    && adduser -S -D -H -u 10001 -G sewio sewio \
+    && mkdir -p /data/uploads \
+    && chown -R 10001:10001 /data
+COPY --from=build /out/api /api
+EXPOSE 8080
+USER 10001:10001
+HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=6 \
+  CMD wget -q -O - http://127.0.0.1:8080/health/ready >/dev/null || exit 1
+ENTRYPOINT ["/api"]

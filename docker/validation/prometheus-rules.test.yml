@@ -1,0 +1,115 @@
+﻿rule_files:
+  - '../../ops/prometheus/sewio-alerts.yml'
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'sewio_crm_webhook_processing_failures_total{provider="mailjet"}'
+        values: '0 0 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SewioCRMWebhookProcessingFailures
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              provider: mailjet
+            exp_annotations:
+              summary: "CRM webhook processing failures"
+              description: "CRM webhook event transaction failed; provider will retry, investigate database/log errors."
+
+  - interval: 1m
+    input_series:
+      - series: 'sewio_crm_internal_notifications_total{status="dead_letter",error_code="smtp_500"}'
+        values: '0 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SewioCRMInternalNotificationDeadLetters
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              status: dead_letter
+              error_code: smtp_500
+            exp_annotations:
+              summary: "CRM internal notification dead-letter events detected"
+              description: "One or more CRM internal notifications were moved to dead_letter in the last 15 minutes."
+
+  - interval: 1m
+    input_series:
+      - series: 'sewio_worker_runs_total{worker="crm",status="error"}'
+        values: '0 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SewioWorkerError
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              worker: crm
+              status: error
+            exp_annotations:
+              summary: "Background worker crm reported failing cycles"
+              description: "One or more worker runs failed in the last 15 minutes; check correlated logs using correlation_id."
+
+  - interval: 1m
+    input_series:
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="webhooks"}'
+        values: '0x25'
+    alert_rule_test:
+      - eval_time: 21m
+        alertname: SewioWorkerStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              worker: webhooks
+            exp_annotations:
+              summary: "Background worker webhooks has not succeeded recently"
+              description: "No successful worker cycle recorded for more than 15 minutes (fast-interval workers)."
+
+  # Absent-series liveness for webhooks; all other workers have present fresh series.
+  - interval: 1m
+    input_series:
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="notification_engine"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="notification_queue"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="notification_delivery"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="buyer_email"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="crm"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="retention"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="scheduled_export"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="subscription_lifecycle"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="dunning"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="expiry"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="machine_telemetry"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="production_risk"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="tenant_health"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="partner_commission"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="usage_meter"}'
+        values: '0x20'
+      - series: 'sewio_worker_last_success_timestamp_seconds{worker="alerts"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SewioWorkerLivenessMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              worker: webhooks
+            exp_annotations:
+              summary: "Worker webhooks has never reported a successful run"
+              description: "No successful cycle metric exists for webhooks in the last 15 minutes."
+
+

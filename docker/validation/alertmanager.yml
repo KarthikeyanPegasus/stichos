@@ -1,0 +1,51 @@
+# Local validation Alertmanager config derived from ops/alertmanager/alertmanager.yml.
+# Only receiver URLs are changed to the isolated local alert-sink service. No real
+# operational destination is configured here.
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: ops-webhook
+  group_by: ["alertname", "worker", "severity"]
+  group_wait: 5s
+  group_interval: 10s
+  repeat_interval: 1m
+  routes:
+    - receiver: critical-on-call
+      matchers:
+        - severity="critical"
+      group_wait: 2s
+      group_interval: 5s
+      repeat_interval: 30s
+      continue: false
+    - receiver: ops-webhook
+      matchers:
+        - severity="warning"
+      group_wait: 5s
+      group_interval: 10s
+      repeat_interval: 2m
+      continue: false
+    - receiver: ops-webhook
+      matchers:
+        - severity="info"
+      group_wait: 5s
+      group_interval: 10s
+      repeat_interval: 5m
+      continue: false
+
+receivers:
+  - name: ops-webhook
+    webhook_configs:
+      - url: "http://alert-sink:19099/ops"
+        send_resolved: true
+  - name: critical-on-call
+    webhook_configs:
+      - url: "http://alert-sink:19099/critical"
+        send_resolved: true
+
+inhibit_rules:
+  - source_matchers:
+      - severity="critical"
+    target_matchers:
+      - severity=~"warning|info"
+    equal: ["alertname"]
