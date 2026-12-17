@@ -1,0 +1,11 @@
+# Isolated validation test-runner image used with the Compose `tools` profile.
+# Runs Go tests against the dedicated Dockerized PostgreSQL test database.
+FROM golang:1.26-alpine
+RUN apk add --no-cache gcc musl-dev
+WORKDIR /src
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+COPY server .
+ENV CGO_ENABLED=0
+ENTRYPOINT ["go"]
+CMD ["test", "./internal/httpapi", "-run", "^TestDEFRC01", "-count=1", "-v"]

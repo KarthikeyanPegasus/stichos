@@ -3,7 +3,6 @@
 .env.*
 !.env.example
 !.env.validation.example
-!docker/validation/Dockerfile.test
 server/.env
 server/.env.*
 !server/.env.example
@@ -12,6 +11,7 @@ server/.env.*
 server/bin/
 server/coverage.out
 *.test
+!docker/validation/Dockerfile.test
 
 # Node / Vite
 web/node_modules/
