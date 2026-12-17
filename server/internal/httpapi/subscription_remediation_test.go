@@ -906,20 +906,20 @@ func TestRemediationFailedPaymentLifecycle(t *testing.T) {
 		var wg sync.WaitGroup
 		var webhookCode int
 		var webhookBody string
-		var webhookErr error
+		var webhookErr, expiryErr error
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
 			worker := crm.NewWorker(env.pool, crm.WithNow(func() time.Time { return time.Now().Add(48 * time.Hour) }))
-			webhookErr = worker.ProcessCouponExpiryOnce(t.Context())
+			expiryErr = worker.ProcessCouponExpiryOnce(t.Context())
 		}()
 		go func() {
 			defer wg.Done()
 			webhookCode, webhookBody, webhookErr = remediationWebhookRaw(env.server.URL, secret, "payment_link.paid", "plink_fail11", "paid")
 		}()
 		wg.Wait()
-		if webhookErr != nil || webhookCode != http.StatusOK {
-			t.Fatalf("expiry/webhook race: code=%d body=%s err=%v", webhookCode, webhookBody, webhookErr)
+		if webhookErr != nil || expiryErr != nil || webhookCode != http.StatusOK {
+			t.Fatalf("expiry/webhook race: code=%d body=%s webhook_err=%v expiry_err=%v", webhookCode, webhookBody, webhookErr, expiryErr)
 		}
 		s := remediationSnapshotState(t, env, tenantID, "FAIL11")
 		remediationAssertQuota(t, s)
